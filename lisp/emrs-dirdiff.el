@@ -1315,6 +1315,13 @@ On failure, record the message in `emrs-dirdiff--instance-error'."
                  emrs-dirdiff--error (or (plist-get err :message) "unknown error")))))
     (emrs-dirdiff--cancel-timers)
     (unless (equal path "")
+      ;; The module notices a cancelled stream only later.  This request
+      ;; makes it put the old identical entries back before it answers a
+      ;; `:same' that the next redraw may send.
+      (when (and (eq status 'cancelled) emrs-dirdiff--instance)
+        (condition-case nil
+            (emrs-call emrs-dirdiff--instance '(:cancel) #'ignore)
+          (emrs-error nil)))
       (emrs-dirdiff--rescan-ended path (eq status 'done)))
     ;; A stopped comparison stops the rescans waiting behind it too.
     (when (eq emrs-dirdiff--state 'stopped)

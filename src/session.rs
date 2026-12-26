@@ -164,6 +164,8 @@ impl Item {
 #[derive(Default)]
 pub struct Store {
     dirs: HashMap<PathBuf, BTreeMap<OsString, Item>>,
+    /// The path of the running rescan and the entries it is to replace.
+    replaced: Option<(PathBuf, HashMap<PathBuf, BTreeMap<OsString, Item>>)>,
 }
 
 impl Store {
@@ -172,14 +174,40 @@ impl Store {
         self.dirs.get(dir).map(|entries| entries.values().cloned().collect()).unwrap_or_default()
     }
 
-    /// Forget everything stored for `rel` and below it.
-    pub fn drop_at(&mut self, rel: &Path) {
-        self.dirs.retain(|dir, _| !dir.starts_with(rel));
+    /// Make room for a comparison of `rel`. What a rescan replaces is kept
+    /// until [`Store::commit`] or [`Store::rollback`]; a comparison of
+    /// everything starts empty, as the model in Elisp does.
+    pub fn begin(&mut self, rel: &Path) {
+        let old = self.take_at(rel);
+        self.replaced = (!rel.as_os_str().is_empty()).then(|| (rel.to_path_buf(), old));
+    }
+
+    /// The comparison has finished: forget what it replaced.
+    pub fn commit(&mut self) {
+        self.replaced = None;
+    }
+
+    /// The comparison has not finished: put back what a rescan was to
+    /// replace. Does nothing when none is running.
+    pub fn rollback(&mut self) {
+        if let Some((rel, old)) = self.replaced.take() {
+            self.take_at(&rel);
+            for (dir, entries) in old {
+                self.dirs.entry(dir).or_default().extend(entries);
+            }
+        }
+    }
+
+    /// Remove and return everything stored for `rel` and below it.
+    fn take_at(&mut self, rel: &Path) -> HashMap<PathBuf, BTreeMap<OsString, Item>> {
+        let mut taken: HashMap<_, _> = self.dirs.extract_if(|dir, _| dir.starts_with(rel)).collect();
         if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name())
             && let Some(entries) = self.dirs.get_mut(parent)
+            && let Some((name, item)) = entries.remove_entry(name)
         {
-            entries.remove(name);
+            taken.insert(parent.to_path_buf(), BTreeMap::from([(name, item)]));
         }
+        taken
     }
 
     fn insert(&mut self, dir: &Path, name: &OsStr, item: Item) {
@@ -612,6 +640,19 @@ fn forward(out: &StreamSender<Item>, mut item: Item, job: &Job) -> bool {
     }
 }
 
+/// End the use of the store by `job`. With its stop flag set, tasks that
+/// still run add nothing more. Where the service has set the flag, it has
+/// settled the store itself and may have begun the next comparison; the
+/// result is false then.
+fn settle(job: &Job, finished: bool) -> bool {
+    let mut store = job.store.lock().unwrap();
+    if job.stop.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    if finished { store.commit() } else { store.rollback() }
+    true
+}
+
 /// Compare the subtree or entry at `rel` and answer on `out`: the items,
 /// then the summary. Blocks until the comparison is complete or stopped.
 /// Stopped through `stop`, the stream ends failed with the message
@@ -648,11 +689,12 @@ pub fn run(
     drop(rx);
     if finished {
         let summary = Item::summary(job.examined.load(Ordering::Relaxed), started.elapsed().as_secs_f64());
-        if forward(&out, summary, &job) {
+        if forward(&out, summary, &job) && settle(&job, true) {
             out.finish();
             return;
         }
     }
+    settle(&job, false);
     if !job.token.is_cancelled() {
         out.fail(Error::new(CANCELLED));
     }
@@ -685,12 +727,20 @@ mod tests {
         let paths = |items: Vec<Item>| items.into_iter().map(|i| i.path.unwrap()).collect::<Vec<_>>();
         assert_eq!(paths(store.same_in(Path::new(""))), ["a", "sub", "z"]);
         assert!(store.same_in(Path::new("nowhere")).is_empty());
-        store.drop_at(Path::new("sub"));
+        store.begin(Path::new("sub"));
         assert_eq!(paths(store.same_in(Path::new(""))), ["a", "z"], "the entry itself in its parent");
         assert!(store.same_in(Path::new("sub")).is_empty());
         assert!(store.same_in(Path::new("sub/deep")).is_empty());
         assert_eq!(paths(store.same_in(Path::new("subx"))), ["subx/w"], "a sibling with a common prefix stays");
-        store.drop_at(Path::new(""));
+        store.rollback();
+        assert_eq!(paths(store.same_in(Path::new(""))), ["a", "sub", "z"], "back again");
+        assert_eq!(paths(store.same_in(Path::new("sub/deep"))), ["sub/deep/y"]);
+        store.begin(Path::new("sub"));
+        store.commit();
+        store.rollback();
+        assert!(store.same_in(Path::new("sub")).is_empty(), "nothing to put back once committed");
+        store.begin(Path::new(""));
+        store.rollback();
         assert!(store.same_in(Path::new("")).is_empty() && store.same_in(Path::new("subx")).is_empty());
     }
 }

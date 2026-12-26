@@ -89,6 +89,8 @@ file counts 1 while it is identical, which the disk tells after a rescan
 that brought no item
 (`--rescan`). The results it replaces wait in `--replaced`;
 `emrs-dirdiff--model-restore` puts them back when it is stopped or fails.
+After `emrs-cancel`, `--on-end` also sends `(:cancel)`: the module then has
+its identical entries back before it answers the next `:same`.
 When it ends `done`, `emrs-dirdiff--rescan-ended` removes a path
 that came back with nothing from its parent's children, clears `--rescan`
 and forgets the parent's cached `:same` reply.

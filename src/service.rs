@@ -70,9 +70,16 @@ pub struct DirdiffService {
 }
 
 impl DirdiffService {
+    /// Stop the running comparison; what a rescan was to replace in the
+    /// store is back when this returns.
     fn stop_running(&mut self) {
         if let Some(stop) = self.running.take() {
-            stop.store(true, Ordering::SeqCst);
+            // Under the lock, so that either this or the end of the
+            // comparison settles the store (`session::run`).
+            let mut store = self.store.lock().unwrap();
+            if !stop.swap(true, Ordering::SeqCst) {
+                store.rollback();
+            }
         }
     }
 }
@@ -111,7 +118,7 @@ impl Service for DirdiffService {
                 };
                 self.stop_running();
                 // After the old comparison's flag is set, so it adds nothing more.
-                self.store.lock().unwrap().drop_at(&rel);
+                self.store.lock().unwrap().begin(&rel);
                 let stop = Arc::new(AtomicBool::new(false));
                 self.running = Some(stop.clone());
                 let settings = Settings {
@@ -505,6 +512,56 @@ mod tests {
         let result = host.finish_stream::<Item>(call);
         assert_eq!(result.status, StreamEnd::Failed);
         assert_eq!(result.error.map(|e| e.kind()), Some(emrs::ErrorKind::Stopped));
+    }
+
+    #[test]
+    fn a_stopped_rescan_keeps_the_identical_entries() {
+        let t = many_changed(2000);
+        both(&t, "d/one", "1");
+        both(&t, "d/deep/two", "2");
+        for i in 0..1000 {
+            put(&t.a, &format!("d/f{i}"), "a\n");
+            put(&t.b, &format!("d/f{i}"), "b\n");
+        }
+        let mut host = t.host();
+        split(host.call_stream::<Item>(compare("")).unwrap());
+        let kept = |host: &mut Host<DirdiffService>| {
+            assert_eq!(paths(&host.call::<Vec<Item>>(same("d")).unwrap()), ["d/one"]);
+            assert_eq!(paths(&host.call::<Vec<Item>>(same("d/deep")).unwrap()), ["d/deep/two"]);
+        };
+        kept(&mut host);
+
+        // Nothing drains the stream, so each rescan is still running when it
+        // is stopped: by the service, by a newer comparison, by its call.
+        let call = host.begin_stream(compare("d")).unwrap();
+        host.send(Request::Cancel);
+        assert_cancelled(&host.finish_stream::<Item>(call));
+        kept(&mut host);
+
+        let call = host.begin_stream(compare("d")).unwrap();
+        split(host.call_stream::<Item>(compare("d0")).unwrap());
+        assert_cancelled(&host.finish_stream::<Item>(call));
+        kept(&mut host);
+
+        let call = host.begin_stream(compare("d")).unwrap();
+        host.cancel(call);
+        // The service learns of this only from the comparison.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while host.call::<Vec<Item>>(same("d")).unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        kept(&mut host);
+
+        // A single entry, and a rescan that ends well replaces the old ones.
+        let call = host.begin_stream(compare("d/one")).unwrap();
+        host.send(Request::Cancel);
+        host.finish_stream::<Item>(call);
+        kept(&mut host);
+        put(&t.a, "d/one", "changed");
+        split(host.call_stream::<Item>(compare("d")).unwrap());
+        assert!(host.call::<Vec<Item>>(same("d")).unwrap().is_empty());
+        host.send(Request::Cancel);
+        assert!(host.call::<Vec<Item>>(same("d")).unwrap().is_empty(), "nothing was running");
     }
 
     /// Two trees of `n` files, 1 % of them changed, 4 KiB each.

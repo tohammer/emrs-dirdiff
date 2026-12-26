@@ -2351,6 +2351,35 @@ the header claim a complete result; only `g' does."
         (should (equal (emrs-dirdiff-test--header buffer)
                        "1 changed · 1 only in A · 1 only in B · 1 kind differs · 4 same (hidden)"))))))
 
+(ert-deftest emrs-dirdiff-test-stopped-rescan-keeps-identical ()
+  "A stopped rescan keeps the identical entries, in the module too."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (dotimes (i 50)
+        (dolist (dir (list a b))
+          (emrs-dirdiff-test--put dir (format "d/s%d" i) "same")))
+    (with-current-buffer buffer
+      (cl-flet ((same-paths ()
+                  (should (emrs-dirdiff-test--wait
+                           (lambda () (eq (car (gethash "d" emrs-dirdiff--same)) 'done))))
+                  (cl-count-if (lambda (path) (string-prefix-p "d/s" path))
+                               (emrs-dirdiff-test--paths buffer))))
+        ;; Before the entries were ever fetched, so they are asked for after it.
+        (emrs-dirdiff--compare "d")
+        (emrs-dirdiff-stop)
+        (should (eq emrs-dirdiff--state 'stopped))
+        (emrs-dirdiff-toggle-same)
+        (puthash "d" 'open emrs-dirdiff--folds)
+        (emrs-dirdiff--redraw)
+        (should (eql (gethash "d" emrs-dirdiff--done) 50))
+        (should (= (same-paths) 50))
+        ;; One identical file.
+        (emrs-dirdiff--rescan-paths '("d/s2"))
+        (emrs-dirdiff-stop)
+        (emrs-dirdiff--redraw)
+        (should (eql (gethash "d" emrs-dirdiff--done) 50))
+        (should (= (same-paths) 50))
+        (should (member "d/s2" (emrs-dirdiff-test--paths buffer)))))))
+
 (ert-deftest emrs-dirdiff-test-hidden-buffer-not-redrawn ()
   "A buffer no window shows is not redrawn; showing it redraws it."
   (let* ((root (make-temp-file "emrs-dirdiff-hide" t))

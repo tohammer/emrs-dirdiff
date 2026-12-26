@@ -9,7 +9,7 @@ Part of [the architecture](../architecture.md). The Elisp side is in
 checks both roots and builds the instance's rayon pool (one thread per
 CPU); stop drops it, and its threads end once the stopped comparison's
 tasks have returned. `:compare` sets the stop flag of the previous
-comparison, drops the stored results at and below the requested path,
+comparison, takes the stored results at and below the requested path out,
 opens the stream (capacity 256) and hands it, with the pool, to
 `session::run` on an emrs pool thread, then returns. `:same` answers from
 the store; `:cancel` and instance stop set the running comparison's stop
@@ -37,6 +37,11 @@ stream.
 Identical entries are not sent but stored per directory (`Store`) under a
 mutex. The store write is checked against the stop flag under the lock, so
 a stopped comparison cannot write into a store cleared for its successor.
+A rescan keeps the entries it replaces (`Store::begin`) until it has
+finished (`commit`); stopped or failed, it puts them back (`rollback`), as
+Elisp does with its model. Whoever sets the stop flag first settles the
+store: the service when it stops a comparison, `session::settle` at the end
+of one. A comparison of everything keeps nothing.
 
 `Item` carries `kind` and `status` as strings because emrs encodes enum
 values as one-element lists (spec "The service").
