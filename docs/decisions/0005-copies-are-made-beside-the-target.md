@@ -25,14 +25,20 @@ right name. (At first it went to the trash before the copy was renamed; a
 failed rename then left no target.) A quit stops
 the copying, not the last step. Both sides are checked again before the
 last step, and a target directory that cannot be deleted whole for lack of
-permissions is refused before the copy.
+permissions is refused before the copy. That holds with the trash on too
+when Emacs would copy the directory there and delete it piece by piece (the
+trash is on another device, or has a directory of that name): such a move
+can fail half way. Where the directory is renamed into the trash it is not
+checked, because a rename moves all or nothing and needs no permissions
+inside; checking always would refuse what the trash can take.
 
 ## Consequences
 
 - An entry that fails leaves its target as it was, and no unfinished copy
   behind. The exception is a target whose deletion fails for another reason
   than permissions: the new entry is in place, and the error names the
-  file that holds the rest of the old one.
+  file that holds the rest of the old one and, if one is used, the trash,
+  which has a full copy.
 - Overwriting needs write permission on the target's directory, and space
   for the old and the new file at the same time. A write-protected file is
   still refused.

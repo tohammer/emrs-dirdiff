@@ -198,7 +198,10 @@ the old one is moved aside first and moved back when a later step fails.
 `emrs-dirdiff--discard` removes the copy after an error or a quit, without
 the trash. `emrs-dirdiff--check-deletable` refuses a directory that cannot
 be emptied, or not be removed from its parent, before anything in it is
-deleted.
+deleted; with the trash on only where `emrs-dirdiff--deleted-piecewise-p`
+says that Emacs would copy and delete (ADR 0005). A move to the trash that
+ends half way signals `emrs-dirdiff-partly-deleted`, which names the trash
+and what is left.
 
 ## Rescan queue
 

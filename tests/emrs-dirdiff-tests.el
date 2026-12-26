@@ -2358,6 +2358,112 @@ the trash under their own names; copies in the making do not."
           (should (equal (emrs-dirdiff-test--names trash) '("gone" "k" "l")))
           (should (equal (emrs-dirdiff-test--names b) '("bad" "k" "l"))))))))
 
+(defun emrs-dirdiff-test--act-with-trash (path trash command)
+  "Run COMMAND on PATH with TRASH as `trash-directory'; return the warning."
+  (emrs-dirdiff-test--goto path)
+  (emrs-dirdiff-test--answering t nil
+    (let ((delete-by-moving-to-trash t) (trash-directory trash))
+      (funcall command))
+    (cadr (car emrs-dirdiff-test--warnings))))
+
+(ert-deftest emrs-dirdiff-test-trash-on-another-device ()
+  "A directory that cannot be moved whole to a trash elsewhere stays whole."
+  (skip-unless (not (zerop (user-uid))))
+  (skip-unless (and (file-accessible-directory-p "/dev/shm")
+                    (file-writable-p "/dev/shm")
+                    (/= (file-attribute-device-number (file-attributes "/dev/shm"))
+                        (file-attribute-device-number
+                         (file-attributes temporary-file-directory)))))
+  (let ((far (make-temp-file "/dev/shm/emrs-dirdiff-trash" t)))
+    (unwind-protect
+        (emrs-dirdiff-test--with-trees (root a b buffer)
+            (progn
+              (emrs-dirdiff-test--put a "k" "file")
+              (dolist (name '("k/a" "k/z" "k/locked/f" "only/a" "only/locked/f"))
+                (emrs-dirdiff-test--put b name "precious"))
+              (dolist (name '("k/locked" "only/locked"))
+                (set-file-modes (concat b "/" name) #o555)))
+          (let ((before (emrs-dirdiff-test--tree-state b))
+                ;; It does not exist yet.
+                (trash (concat far "/new/trash")))
+            (with-current-buffer buffer
+              (should (string-match-p
+                       "k/locked: Permission denied"
+                       (emrs-dirdiff-test--act-with-trash "k" trash #'emrs-dirdiff-copy-a-to-b)))
+              (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+              (should (string-match-p
+                       "only/locked: Permission denied"
+                       (emrs-dirdiff-test--act-with-trash "only" trash #'emrs-dirdiff-delete)))
+              (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+              (should (equal (emrs-dirdiff-test--tree-state b) before))
+              (should-not (file-exists-p trash))
+              ;; A trash on the same device takes them as they are.
+              (let ((near (concat root "/trash")))
+                (should-not (emrs-dirdiff-test--act-with-trash
+                             "only" near #'emrs-dirdiff-delete))
+                (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+                (should (equal (emrs-dirdiff-test--names near) '("only")))
+                (should (equal (emrs-dirdiff-test--names b) '("k")))))))
+      (emrs-dirdiff-test--delete-tree far))))
+
+(ert-deftest emrs-dirdiff-test-trash-holding-the-same-name ()
+  "Emacs copies a directory to a trash that has one of its name already."
+  (skip-unless (not (or (zerop (user-uid)) (fboundp 'system-move-file-to-trash))))
+  (emrs-dirdiff-test--with-trees (root _a b buffer)
+      (progn
+        (emrs-dirdiff-test--put b "only/a" "precious")
+        (emrs-dirdiff-test--put b "only/locked/f" "precious")
+        (set-file-modes (concat b "/only/locked") #o555))
+    (let ((before (emrs-dirdiff-test--tree-state b))
+          (process-environment (cons (concat "XDG_DATA_HOME=" root) process-environment)))
+      (emrs-dirdiff-test--put (concat root "/Trash/files") "only/x" "older")
+      (with-current-buffer buffer
+        (should (string-match-p
+                 "only/locked: Permission denied"
+                 (emrs-dirdiff-test--act-with-trash "only" nil #'emrs-dirdiff-delete)))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--tree-state b) before))))))
+
+(ert-deftest emrs-dirdiff-test-trash-that-fails-half-way ()
+  "The error says where everything is when a move to the trash ends half way."
+  (emrs-dirdiff-test--with-trees (root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k" "file")
+        (dolist (name '("k/a" "k/z" "only/a" "only/z" "stopped/a" "stopped/z"))
+          (emrs-dirdiff-test--put b name "precious")))
+    (let* ((trash (concat root "/trash"))
+           (ending (lambda () (signal 'file-error '("Removing" "Input/output error" "z"))))
+           ;; As between two file systems: a copy, then a deletion.
+           (move (lambda (file)
+                   (make-directory trash t)
+                   (copy-directory file (concat trash "/") t)
+                   (let ((delete-by-moving-to-trash nil))
+                     (delete-file (concat (directory-file-name file) "/a")))
+                   (funcall ending)))
+           (text nil))
+      (cl-letf (((symbol-function 'move-file-to-trash) move))
+        (with-current-buffer buffer
+          (setq text (emrs-dirdiff-test--act-with-trash "k" trash #'emrs-dirdiff-copy-a-to-b))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (string-match-p "Input/output error" text))
+          (should (string-search trash text))
+          ;; The new entry is in place, the rest of the old one is named.
+          (should (equal (emrs-dirdiff-test--read (concat b "/k")) "file"))
+          (should (string-match "\\(/[^ ]*/\\.emrs-dirdiff-[^/ ]+/k\\)\\b" text))
+          (should (equal (emrs-dirdiff-test--names (match-string 1 text)) '("z")))
+          (should (equal (emrs-dirdiff-test--names (concat trash "/k")) '("a" "z")))
+          (setq text (emrs-dirdiff-test--act-with-trash "only" trash #'emrs-dirdiff-delete))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (string-match-p "Input/output error" text))
+          (should (string-search trash text))
+          (should (string-search (concat b "/only") text))
+          ;; A quit half way says it too.
+          (setq ending (lambda () (signal 'quit nil))
+                text (emrs-dirdiff-test--act-with-trash "stopped" trash #'emrs-dirdiff-delete))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (string-search trash text))
+          (should (string-search (concat b "/stopped") text)))))))
+
 (ert-deftest emrs-dirdiff-test-trash-odd-names ()
   "Entries with names that mean something to Emacs are replaced and trashed."
   (emrs-dirdiff-test--with-trees (root a b buffer)

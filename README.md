@@ -259,13 +259,15 @@ comparison showed:
   left alone.
 - Deleting asks which side with `read-char-choice` (A, B or both), once,
   only when an entry is present on both sides; an entry present on one
-  side is deleted there. Deleting a directory deletes everything in it, or
-  nothing when permissions for a part of it or for its parent directory are
-  missing; a directory in which something could not be compared is not deleted, because
-  that may be the only copy.
+  side is deleted there. Deleting a directory deletes everything in it,
+  or nothing when permissions for a part of it or for its parent
+  directory are missing; a directory in which something could not be
+  compared is not deleted, because that may be the only copy.
 - Deletions, including those of a replacement, use `delete-file` and
   `delete-directory` with the trash argument, so
   `delete-by-moving-to-trash` decides whether entries go to the trash.
+  If a move to a trash on another file system fails half way, the
+  message names the trash, which has a full copy, and what is left.
 - Entries that cannot be acted on (copying an entry that does not exist
   on the source side, an identical entry, an entry that could not be
   compared, a special file) are left out, and the question or a message

@@ -2119,17 +2119,64 @@ way, for DIR itself only when it is empty."
       (when (emrs-dirdiff--directory-p file)
         (emrs-dirdiff--check-deletable file)))))
 
+(defun emrs-dirdiff--trash-directory ()
+  "Return where `move-file-to-trash' puts files, or nil if the system does it."
+  (unless (fboundp 'system-move-file-to-trash)
+    (directory-file-name
+     (expand-file-name
+      (or trash-directory
+          (concat (file-name-as-directory (or (getenv "XDG_DATA_HOME") "~/.local/share"))
+                  "Trash/files"))))))
+
+(defun emrs-dirdiff--device (file)
+  "Return the device number of FILE, or of the directory it would be made in."
+  (let (attrs)
+    (while (not (setq attrs (file-attributes (file-truename file))))
+      (setq file (directory-file-name (file-name-directory file))))
+    (file-attribute-device-number attrs)))
+
+(defun emrs-dirdiff--deleted-piecewise-p (dir)
+  "Whether deleting the directory DIR deletes what is in it one by one.
+Not when it is renamed into the trash.  That needs no permissions inside
+DIR, so what holds a write-protected directory can go there."
+  (or (not delete-by-moving-to-trash)
+      (when-let* ((trash (emrs-dirdiff--trash-directory)))
+        (or (/= (emrs-dirdiff--device dir) (emrs-dirdiff--device trash))
+            ;; `move-file-to-trash' copies when the name is taken there.
+            (and (not trash-directory)
+                 (file-attributes (concat (file-name-as-directory trash)
+                                          (file-name-nondirectory dir))))))))
+
+;; A directory was deleted in part.  With `file-error' as a parent, the
+;; message is just the text in the data.
+(define-error 'emrs-dirdiff-partly-deleted "Partly deleted" 'file-error)
+
 (defun emrs-dirdiff--delete-file (file)
   "Delete FILE, a directory with its contents; honour `delete-by-moving-to-trash'.
 A symbolic link is deleted, not what it points to.  A directory that
-cannot be deleted whole for lack of permissions is left as it is."
-  (if (emrs-dirdiff--directory-p file)
-      (progn
-        ;; The trash takes a directory as a whole.
-        (unless delete-by-moving-to-trash
-          (emrs-dirdiff--check-deletable file))
-        (delete-directory file t t))
-    (delete-file file t)))
+cannot be deleted whole for lack of permissions is left as it is.  Signal
+`emrs-dirdiff-partly-deleted' when a move to the trash ends half way."
+  (cond
+   ((not (emrs-dirdiff--directory-p file)) (delete-file file t))
+   (t
+    (when (emrs-dirdiff--deleted-piecewise-p file)
+      (emrs-dirdiff--check-deletable file))
+    (if (not delete-by-moving-to-trash)
+        (delete-directory file t t)
+      (let ((before (emrs-dirdiff--survey file)))
+        (condition-case err
+            (delete-directory file t t)
+          ((error quit)
+           ;; Emacs copies all of it to the trash, then deletes.
+           (if (or (not (file-attributes file))
+                   (equal (emrs-dirdiff--survey file) before))
+               (signal (car err) (cdr err))
+             (signal 'emrs-dirdiff-partly-deleted
+                     (list (format "%s; what is missing in %s is in the trash%s"
+                                   (error-message-string err) file
+                                   (if-let* ((trash (emrs-dirdiff--trash-directory)))
+                                       (concat " " trash)
+                                     ""))))))))))))
 
 (defun emrs-dirdiff--temporary-name (file)
   "Return an unused file name in the directory of FILE."
@@ -2231,8 +2278,9 @@ cannot be put in place, or DST cannot go to the trash, DST stays."
           (condition-case err
               (emrs-dirdiff--delete-file old)
             (error
-             ;; Moving to the trash loses nothing; a deletion may have begun.
-             (when (and trash (file-attributes old))
+             ;; Only when all of it is still there.
+             (when (and trash (file-attributes old)
+                        (not (eq (car err) 'emrs-dirdiff-partly-deleted)))
                (rename-file dst new)
                (rename-file old dst)
                (signal (car err) (cdr err)))
@@ -2259,8 +2307,8 @@ special files left out, as `emrs-dirdiff--copy-new' does."
               ('overwrite (emrs-dirdiff--copy-over src dst new))
               ('replace
                ;; Find out before the copy, which can take long.
-               (when (and (not delete-by-moving-to-trash)
-                          (emrs-dirdiff--directory-p dst))
+               (when (and (emrs-dirdiff--directory-p dst)
+                          (emrs-dirdiff--deleted-piecewise-p dst))
                  (emrs-dirdiff--check-deletable dst))
                (setq left-out (emrs-dirdiff--copy-new src new)))
               (_ (setq left-out (emrs-dirdiff--copy-new src new)))))
