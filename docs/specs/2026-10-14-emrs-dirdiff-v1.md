@@ -139,17 +139,27 @@ is the kind on side A. A `done` item has only `:path`, `:kind`,
 `:status` and `:same`.
 
 - `changed`: present on both sides with the same kind, contents differ.
-- `only-a`, `only-b`: present on one side. A directory present on one side
-  is one item with `:files`; the module does not send its contents.
+- `only-a`, `only-b`: present on one side, and known to be absent on the
+  other: its directory there was listed to the end or does not exist. A
+  directory present on one side is one item with `:files`; the module does
+  not send its contents.
 - `kind`: a file on one side, a directory or link on the other.
-- `error`: an entry that could not be read on either side.
+- `error`: an entry that could not be read on one side or both. Also an
+  entry found on one side while the other side cannot tell whether it has
+  it, because its root or a parent directory cannot be read or a listing
+  broke off ("cannot tell whether it is in A: …"); the side that has it is
+  in `:a` or `:b`. `:kind` `"dir"` means a directory on both sides; an
+  entry that is a directory on the one side that could be read has no
+  `:kind`, nor has one that neither side showed.
 - `done`: a directory present on both sides whose whole subtree is
   finished, with the number of identical files below it. Elisp uses it to
   replace the "comparing…" marker of that directory. A directory that
   cannot be listed as a whole gets an `error` item instead of `done`. A
-  directory where only some entries could not be read gets an `error` item
-  ("some entries could not be read: …") and, once finished, a `done`;
-  Elisp shows it as a normal directory with `!` and the message.
+  directory whose listing broke off after some entries gets an `error`
+  item ("some entries could not be read: …") and, once finished, a `done`;
+  Elisp shows it as a normal directory with `!` and the message. The
+  entries missing from the broken listing are `error` items, never
+  one-sided.
 - The last item is `(:summary t :files N :seconds S)`: N is the number
   of entries examined, S a float.
 
@@ -185,7 +195,10 @@ Identical files are never sent as items.
   another buffer's: one thread per CPU (4 when the count is unknown).
 - Paths in requests are relative to the roots. A request with `..`, an
   absolute path or another component that leaves the roots is refused.
-  A rescan never reads through a parent that is not a real directory.
+  A rescan never reads through a parent that is not a real directory: the
+  entry is absent on a side where a parent is missing, a symbolic link or
+  a file. Where a root is gone or no directory any more, or a parent
+  cannot be examined or read, the entry is an `error`.
 - Symbolic links are not followed; two links are the same when their
   targets are the same string. Other special files are the same when their
   kinds match.

@@ -91,7 +91,10 @@ pub enum EntrySide {
     Absent,
     /// The entry and its metadata.
     Present(Meta),
-    /// The entry exists but its metadata could not be read (OS message).
+    /// What is here is not known: the entry exists but its metadata could
+    /// not be read (OS message), or the listing that would name it failed
+    /// (see [`unknown_in`]). Never treated as absent: a one-sided verdict
+    /// lets the user delete the other side's copy.
     Unreadable(String),
 }
 
@@ -104,6 +107,25 @@ pub struct Pair {
     pub a: EntrySide,
     /// Side B.
     pub b: EntrySide,
+}
+
+/// What the path to a directory is on one side (see [`rules_along`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Parent {
+    /// A real directory in the root: it may be listed.
+    Real,
+    /// Not there: a component is missing, a symbolic link or a file. The
+    /// entries below it are absent on this side.
+    Absent,
+    /// The root or a component could not be examined (OS message). Whether
+    /// the entries below it exist is not known.
+    Unknown(String),
+}
+
+/// The message for an entry that may or may not exist on `side` ("A" or
+/// "B") because of `error`.
+pub fn unknown_in(side: &str, error: &str) -> String {
+    format!("cannot tell whether it is in {side}: {error}")
 }
 
 /// The result of listing one directory level of both sides.
@@ -247,22 +269,52 @@ struct Listing {
     partial: Option<String>,
 }
 
+/// The listing of a directory holding an entry of this name breaks off at
+/// it (tests only).
+#[cfg(test)]
+pub const TEST_BREAK: &str = "emrs-dirdiff-test-break";
+
+/// Entries as [`fs::read_dir`] yields them when a listing breaks off: in a
+/// directory holding [`TEST_BREAK`], those sorting before it, one error,
+/// then the end. Other listings pass unchanged.
+#[cfg(test)]
+fn test_break(
+    entries: impl Iterator<Item = io::Result<(OsString, PathBuf)>>,
+) -> impl Iterator<Item = io::Result<(OsString, PathBuf)>> {
+    let mut entries: Vec<_> = entries.collect();
+    if entries.iter().flatten().any(|(name, _)| name == TEST_BREAK) {
+        entries.retain(|e| e.as_ref().is_ok_and(|(name, _)| name.as_os_str() < OsStr::new(TEST_BREAK)));
+        entries.push(Err(io::Error::other("broken off")));
+    }
+    entries.into_iter()
+}
+
 /// List one side: name -> entry. Skips `.git` and, unless `opts.hidden`,
 /// dot names.
 fn list_side(dir: &Path, opts: &Options) -> Listing {
     match fs::read_dir(dir) {
-        Ok(rd) => collect_side(rd.map(|entry| entry.map(|e| (e.file_name(), e.path()))), opts),
+        Ok(rd) => {
+            let entries = rd.map(|entry| entry.map(|e| (e.file_name(), e.path())));
+            #[cfg(test)]
+            let entries = test_break(entries);
+            collect_side(entries, opts)
+        }
         Err(e) => Listing { error: Some(e.to_string()), ..Listing::default() },
     }
 }
 
 /// The entries of a listing; an entry that fails is skipped and its error
-/// kept as `partial`.
+/// kept as `partial`. A listing that fails before it yields any entry says
+/// nothing about the directory: its error is that of the whole.
 fn collect_side(entries: impl Iterator<Item = io::Result<(OsString, PathBuf)>>, opts: &Options) -> Listing {
     let mut out = Listing::default();
+    let mut any = false;
     for entry in entries {
         let (name, path) = match entry {
-            Ok(entry) => entry,
+            Ok(entry) => {
+                any = true;
+                entry
+            }
             Err(e) => {
                 out.partial.get_or_insert_with(|| e.to_string());
                 continue;
@@ -277,6 +329,9 @@ fn collect_side(entries: impl Iterator<Item = io::Result<(OsString, PathBuf)>>, 
         let side = read_meta(&path);
         out.entries.insert(name, side);
     }
+    if !any {
+        out.error = out.partial.take();
+    }
     out
 }
 
@@ -284,33 +339,45 @@ fn collect_side(entries: impl Iterator<Item = io::Result<(OsString, PathBuf)>>, 
 ///
 /// An entry ignored on both sides is dropped; one ignored on a single side
 /// stays. A side whose directory cannot be read has no entries and its
-/// error is reported in the [`Level`]; entries that fail individually are
-/// left out and the first such error is reported as partial.
+/// error is reported in the [`Level`]; when only a part of the listing
+/// fails, the first such error is reported as partial. An entry found on
+/// the other side but not on such a side is unreadable there, not absent.
 pub fn list_level(dir_a: &Path, dir_b: &Path, rules_a: &Rules, rules_b: &Rules, opts: &Options) -> Level {
-    list_level_in(dir_a, dir_b, true, true, rules_a, rules_b, opts)
+    list_level_in(dir_a, dir_b, Parent::Real, Parent::Real, rules_a, rules_b, opts)
 }
 
-/// Like [`list_level`], but a side whose `read_*` is false is not read at
-/// all: it has no entries and no error. Its rules still decide whether an
-/// entry is ignored there.
+/// Like [`list_level`], but only a side that is [`Parent::Real`] is read.
+/// An absent one has no entries and no error, an unknown one counts as a
+/// directory that cannot be read. The rules of each side still decide
+/// whether an entry is ignored there.
 pub fn list_level_in(
     dir_a: &Path,
     dir_b: &Path,
-    read_a: bool,
-    read_b: bool,
+    parent_a: Parent,
+    parent_b: Parent,
     rules_a: &Rules,
     rules_b: &Rules,
     opts: &Options,
 ) -> Level {
-    let side = |dir: &Path, read: bool| if read { list_side(dir, opts) } else { Listing::default() };
-    let (mut side_a, mut side_b) = (side(dir_a, read_a), side(dir_b, read_b));
+    let side = |dir: &Path, parent: Parent| match parent {
+        Parent::Real => list_side(dir, opts),
+        Parent::Absent => Listing::default(),
+        Parent::Unknown(error) => Listing { error: Some(error), ..Listing::default() },
+    };
+    let (mut side_a, mut side_b) = (side(dir_a, parent_a), side(dir_b, parent_b));
+    // What a side has under a name its listing did not yield.
+    let missing = |listing: &Listing, side: &str| match listing.error.as_ref().or(listing.partial.as_ref()) {
+        Some(error) => EntrySide::Unreadable(unknown_in(side, error)),
+        None => EntrySide::Absent,
+    };
+    let (missing_a, missing_b) = (missing(&side_a, "A"), missing(&side_b, "B"));
     let mut names: Vec<OsString> = side_a.entries.keys().chain(side_b.entries.keys()).cloned().collect();
     names.sort();
     names.dedup();
     let mut pairs = Vec::with_capacity(names.len());
     for name in names {
-        let a = side_a.entries.remove(&name).unwrap_or(EntrySide::Absent);
-        let b = side_b.entries.remove(&name).unwrap_or(EntrySide::Absent);
+        let a = side_a.entries.remove(&name).unwrap_or_else(|| missing_a.clone());
+        let b = side_b.entries.remove(&name).unwrap_or_else(|| missing_b.clone());
         if opts.ignore_files {
             let is_dir_a = kind_of(&a).or(kind_of(&b)) == Some(Kind::Dir);
             let is_dir_b = kind_of(&b).or(kind_of(&a)) == Some(Kind::Dir);
@@ -326,19 +393,20 @@ pub fn list_level_in(
 /// The rules for `root/rel`, built only from directories that are really
 /// directories: each component of `rel` is checked with `symlink_metadata`
 /// and nothing is read through a symbolic link, a file or a missing
-/// component. The flag is true when every component of `rel` is a real
-/// directory, so `root/rel` may be listed; when false, the rules stop at
-/// the last real directory. A root that is not a directory (any more)
-/// gives false and no rules.
-pub fn rules_along(root: &Path, rel: &Path, opts: &Options) -> (Rules, bool) {
+/// component. The [`Parent`] says whether `root/rel` may be listed; unless
+/// it is real, the rules stop at the last real directory. A root that is
+/// not a directory (any more) is unknown, with no rules: the comparison
+/// started with one, so what it held is out of reach, not gone.
+pub fn rules_along(root: &Path, rel: &Path, opts: &Options) -> (Rules, Parent) {
     rules_along_with(root, rel, opts, true)
 }
 
 /// [`rules_along`], choosing whether the global excludes are read.
-pub(crate) fn rules_along_with(root: &Path, rel: &Path, opts: &Options, global: bool) -> (Rules, bool) {
+pub(crate) fn rules_along_with(root: &Path, rel: &Path, opts: &Options, global: bool) -> (Rules, Parent) {
     // The root itself may be a link to a directory; it must still be one.
-    if !root.is_dir() {
-        return (Rules::default(), false);
+    let not_a_directory = || io::Error::from(io::ErrorKind::NotADirectory);
+    if let Err(e) = fs::metadata(root).and_then(|md| if md.is_dir() { Ok(()) } else { Err(not_a_directory()) }) {
+        return (Rules::default(), Parent::Unknown(e.to_string()));
     }
     let mut rules = Rules::root_with(root, opts, global);
     let mut dir = root.to_path_buf();
@@ -346,10 +414,14 @@ pub(crate) fn rules_along_with(root: &Path, rel: &Path, opts: &Options, global: 
         dir.push(component);
         match fs::symlink_metadata(&dir) {
             Ok(md) if md.file_type().is_dir() => rules = rules.child(&dir, opts),
-            _ => return (rules, false),
+            Ok(_) => return (rules, Parent::Absent),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                return (rules, Parent::Absent);
+            }
+            Err(e) => return (rules, Parent::Unknown(e.to_string())),
         }
     }
-    (rules, true)
+    (rules, Parent::Real)
 }
 
 /// Count the entries other than directories below `dir`, one side only,
@@ -677,16 +749,30 @@ mod tests {
         touch(outside.path(), "sub/.gitignore", "*\n");
         symlink(outside.path(), a.path().join("link")).unwrap();
         let opts = Options { ignore_files: false, hidden: true };
-        assert!(rules_along_with(a.path(), Path::new(""), &opts, false).1);
-        assert!(!rules_along_with(&a.path().join("missing"), Path::new(""), &opts, false).1);
-        assert!(rules_along_with(a.path(), Path::new("real/sub"), &opts, false).1);
+        let along = |rel: &str| rules_along_with(a.path(), Path::new(rel), &opts, false).1;
+        assert_eq!(along(""), Parent::Real);
+        assert_eq!(along("real/sub"), Parent::Real);
         for rel in ["link", "link/sub", "file", "file/x", "missing", "real/missing/x"] {
-            assert!(!rules_along_with(a.path(), Path::new(rel), &opts, false).1, "{rel}");
+            assert_eq!(along(rel), Parent::Absent, "{rel}");
         }
         // The ignore file beyond the link is not read.
-        let (rules, real) = rules_along_with(a.path(), Path::new("link/sub"), &OPTS, false);
-        assert!(!real);
+        let (rules, parent) = rules_along_with(a.path(), Path::new("link/sub"), &OPTS, false);
+        assert_eq!(parent, Parent::Absent);
         assert!(!rules.is_ignored(&a.path().join("link/sub/x"), false));
+    }
+
+    #[test]
+    fn rules_along_does_not_know_what_it_cannot_examine() {
+        let a = TempDir::new().unwrap();
+        touch(a.path(), "file", "");
+        let unknown = |root: &Path, rel: &str| matches!(rules_along_with(root, Path::new(rel), &OPTS, false).1, Parent::Unknown(e) if !e.is_empty());
+        for root in ["missing", "file"] {
+            for rel in ["", "sub"] {
+                assert!(unknown(&a.path().join(root), rel), "{root} {rel:?}");
+            }
+        }
+        // An error other than "not found" that also root gets.
+        assert!(unknown(a.path(), &"x".repeat(5000)));
     }
 
     #[test]
@@ -695,8 +781,9 @@ mod tests {
         touch(a.path(), "x", "");
         touch(b.path(), "y", "");
         let rules = Rules::default();
-        let l = list_level_in(a.path(), b.path(), false, true, &rules, &rules, &OPTS);
+        let l = list_level_in(a.path(), b.path(), Parent::Absent, Parent::Real, &rules, &rules, &OPTS);
         assert_eq!(names(&l), ["y"]);
+        assert_eq!(l.pairs[0].a, EntrySide::Absent);
         assert!(l.error_a.is_none());
     }
 

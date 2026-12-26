@@ -53,11 +53,14 @@ same kind are the same, different kinds have status `kind`; Lisp sees
 one-sided directory.
 
 A rescan of a single entry (`:compare :path "x/y"`) walks the parent path
-from each root with `symlink_metadata` (`walk::rules_along`). A side where
-any component is not a real directory (a symbolic link, a file, missing)
-is not read at all, so the entry counts as absent there and its ignore
-rules stop at the last real directory. Nothing outside the roots is read
-through a symbolic link.
+from each root with `symlink_metadata` (`walk::rules_along`). The result is
+a `Parent`: `Real` (listed), `Absent` or `Unknown`. A side where a
+component is missing or is no real directory (a symbolic link, a file) is
+not read at all, so the entry counts as absent there and its ignore rules
+stop at the last real directory. Nothing outside the roots is read through
+a symbolic link. Any other error on the way (permission denied, I/O), and
+a root that is gone or no longer a directory, make the side `Unknown`: the
+entry becomes an `error` item, see "Listing errors".
 
 ## Compare
 
@@ -76,16 +79,39 @@ latency of a file task.
 
 ## Listing errors
 
-A side whose directory cannot be listed at all makes the directory one
-`error` item (`:kind "dir"`) and no `done`. When only single entries fail
-(`read_dir` yields an error for them), the readable entries are compared
-as usual, the directory gets one `error` item with the message `some
-entries could not be read: …` (the first such error) and still its `done`;
-Elisp keeps `done` apart from the items, so both show. A task that panics
-sends one `error` item for its path ("internal error in emrs-dirdiff";
-`:kind "dir"` for a listing, `"file"` for a file pair) and completes its
-parent; a directory whose listing panicked gets no `done`. The panic is
-caught with `catch_unwind`, hence `panic = "unwind"` in the profiles.
+An entry counts as absent on a side only when that side's directory was
+listed to the end without it, or is really not there. `only-a` and
+`only-b` let the user delete the remaining copy, so everything else is an
+`error`; full comparisons and rescans share the code that decides it
+(`walk::list_level_in`, `session::pair_task`).
+
+- A side whose directory cannot be listed at all, or whose listing fails
+  before its first entry, makes the directory one `error` item
+  (`:kind "dir"`) and no `done`.
+- When a listing breaks off later (`read_dir` yields an error and then
+  ends), the directory gets one `error` item with the message `some
+  entries could not be read: …` (the first such error) and still its
+  `done`; Elisp keeps `done` apart from the items, so both show. Entries
+  read on both sides are compared as usual. An entry that the broken
+  listing did not yield but the other side has is `EntrySide::Unreadable`
+  and gets an `error` item of its own, `cannot tell whether it is in A: …`,
+  with the metadata of the side that has it and its `:kind`, unless that
+  is a directory: Elisp takes an `error` of `:kind "dir"` for a directory
+  on both sides, which it expands and acts on once anything below it is
+  known. An entry that only the broken side could have is not reported.
+- A rescan of a single entry gives the same `error` item when its parent
+  is `Unknown`, cannot be listed or is listed in part without the entry.
+  If the other side does not have the entry either, the item has only
+  `:path`, `:status` and `:message`.
+
+Tests make a listing break off with an entry named `walk::TEST_BREAK`,
+which yields what `read_dir` does then: some entries, one error, the end.
+
+A task that panics sends one `error` item for its path ("internal error in
+emrs-dirdiff"; `:kind "dir"` for a listing, `"file"` for a file pair) and
+completes its parent; a directory whose listing panicked gets no `done`.
+The panic is caught with `catch_unwind`, hence `panic = "unwind"` in the
+profiles.
 
 ## Cancellation
 
