@@ -2204,23 +2204,37 @@ nil: nothing is left out."
 
 (defun emrs-dirdiff--put-in-place (new dst)
   "Replace DST, of another kind, by the finished copy NEW beside it.
-DST goes to the trash when `delete-by-moving-to-trash' is set."
-  (if delete-by-moving-to-trash
-      (progn
-        (emrs-dirdiff--delete-file dst)
-        (rename-file new dst))
-    (let ((old (emrs-dirdiff--temporary-name dst)))
-      (rename-file dst old)
-      (condition-case err
-          (rename-file new dst)
-        (error
-         (rename-file old dst)
-         (signal (car err) (cdr err))))
-      (condition-case err
-          (emrs-dirdiff--delete-file old)
-        (error
-         (error "It was replaced, but what was there before could not be deleted and is now %s: %s"
-                old (error-message-string err)))))))
+DST goes to the trash when `delete-by-moving-to-trash' is set.  When NEW
+cannot be put in place, or DST cannot go to the trash, DST stays."
+  (let* ((trash delete-by-moving-to-trash)
+         ;; The trash shows a file under the name it had last, so it keeps
+         ;; its own name, in a directory made for it.
+         (dir (and trash (make-temp-file
+                          (concat (file-name-directory dst) ".emrs-dirdiff-") t)))
+         (old (if dir
+                  (expand-file-name (file-name-nondirectory dst) dir)
+                (emrs-dirdiff--temporary-name dst))))
+    (unwind-protect
+        (progn
+          (rename-file dst old)
+          (condition-case err
+              (rename-file new dst)
+            (error
+             (rename-file old dst)
+             (signal (car err) (cdr err))))
+          (condition-case err
+              (emrs-dirdiff--delete-file old)
+            (error
+             ;; Moving to the trash loses nothing; a deletion may have begun.
+             (when (and trash (file-attributes old))
+               (rename-file dst new)
+               (rename-file old dst)
+               (signal (car err) (cdr err)))
+             (error "It was replaced, but what was there before could not be deleted and is now %s: %s"
+                    old (error-message-string err)))))
+      ;; Not when it still holds DST.
+      (when dir
+        (ignore-errors (delete-directory dir))))))
 
 (defun emrs-dirdiff--op-copy (op)
   "Run OP, a copy: make the copy beside the target, then put it in place.

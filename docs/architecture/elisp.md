@@ -193,7 +193,8 @@ operation again and renames the copy into place (ADR 0005).
 at a special file and takes the modes of new files from the umask.
 `emrs-dirdiff--perform` binds `inhibit-quit`; only the copying and deletions
 of their own bind it back to nil, so a quit cannot split the last step from
-its count. `emrs-dirdiff--put-in-place` swaps the entries of a `replace`.
+its count. `emrs-dirdiff--put-in-place` swaps the entries of a `replace`:
+the old one is moved aside first and moved back when a later step fails.
 `emrs-dirdiff--discard` removes the copy after an error or a quit, without
 the trash. `emrs-dirdiff--check-deletable` refuses a directory that cannot
 be emptied before anything in it is deleted.

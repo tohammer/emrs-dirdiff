@@ -2285,6 +2285,60 @@ the trash under their own names; copies in the making do not."
           (should (equal (emrs-dirdiff-test--names trash) '("gone" "k" "l")))
           (should (equal (emrs-dirdiff-test--names b) '("bad" "k" "l"))))))))
 
+(defun emrs-dirdiff-test--with-failing-rename (dst function)
+  "Call FUNCTION while the first `rename-file' onto DST signals an error."
+  (let* ((failed nil)
+         (fail (lambda (_file newname &rest _)
+                 (when (and (not failed) (equal newname dst))
+                   (setq failed t)
+                   (signal 'file-error (list "Renaming" "No space left on device" newname))))))
+    (unwind-protect
+        (progn (advice-add 'rename-file :before fail)
+               (funcall function))
+      (advice-remove 'rename-file fail))
+    (should failed)))
+
+(ert-deftest emrs-dirdiff-test-trash-failed-replace-keeps-target ()
+  "With the trash on, a copy that cannot be put in place leaves the target."
+  (emrs-dirdiff-test--with-trees (root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/inner" "old dir"))
+    (let ((before (emrs-dirdiff-test--tree-state b))
+          (trash (concat root "/trash")))
+      (with-current-buffer buffer
+        (emrs-dirdiff-test--goto "k")
+        (emrs-dirdiff-test--answering t nil
+          (let ((delete-by-moving-to-trash t) (trash-directory trash))
+            (emrs-dirdiff-test--with-failing-rename
+             (concat b "/k") #'emrs-dirdiff-copy-a-to-b))
+          (should (string-match-p "No space left" (cadr (car emrs-dirdiff-test--warnings)))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--tree-state b) before))
+        (should-not (file-exists-p (concat trash "/k")))))))
+
+(ert-deftest emrs-dirdiff-test-trash-that-fails-keeps-target ()
+  "When the old target cannot go to the trash, it is not replaced."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/inner" "old dir"))
+    (let ((before (emrs-dirdiff-test--tree-state b))
+          (asked nil))
+      (with-current-buffer buffer
+        (emrs-dirdiff-test--goto "k")
+        (emrs-dirdiff-test--answering t nil
+          (let ((delete-by-moving-to-trash t))
+            (cl-letf (((symbol-function 'move-file-to-trash)
+                       (lambda (file)
+                         (push (file-name-nondirectory (directory-file-name file)) asked)
+                         (error "No trash here"))))
+              (emrs-dirdiff-copy-a-to-b)))
+          (should (string-match-p "No trash here" (cadr (car emrs-dirdiff-test--warnings)))))
+        (should (equal asked '("k")))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--tree-state b) before))))))
+
 ;;;; Rescans, stopping and hidden buffers
 
 (ert-deftest emrs-dirdiff-test-rescan-of-vanished-path ()

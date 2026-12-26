@@ -16,8 +16,13 @@ target hard-linked to a file outside the roots changed there too (`cp -al`,
 
 Every copy is made under a temporary name (`.emrs-dirdiff-XXXXXX`) in the
 target's directory and renamed into place when it is complete. A kind
-difference is replaced in this order: copy, move the old target aside (or
-to the trash), rename the copy, delete what was moved aside. A quit stops
+difference is replaced in this order: copy, move the old target aside,
+rename the copy, delete what was moved aside or move it to the trash. If
+the copy cannot be renamed, or the trash does not take the old target, the
+old target is moved back. With the trash it is moved aside under its own
+name, into a temporary directory of its own, so that the trash shows the
+right name. (At first it went to the trash before the copy was renamed; a
+failed rename then left no target.) A quit stops
 the copying, not the last step. Both sides are checked again before the
 last step, and a target directory that cannot be deleted whole for lack of
 permissions is refused before the copy.
@@ -36,3 +41,6 @@ permissions is refused before the copy.
   from the source, as before. Owner and group are those of the old file
   where the system allows it.
 - A comparison running at the same time can see the temporary name.
+- The trash records the temporary directory as the place a replaced target
+  came from, so "restore" in a file manager does not put it back at its
+  old place.
