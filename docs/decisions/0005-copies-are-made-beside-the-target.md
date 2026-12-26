@@ -1,0 +1,38 @@
+# 0005 — Copies are made beside the target, then renamed into place
+
+Date: 2026-12-26
+Status: accepted
+
+## Context
+
+Version 1 overwrote a file by writing into it, and replaced a kind
+difference by deleting the target before copying. The review of 2026-12-26
+showed what that costs: when the source could not be read, or the copy was
+interrupted or ran out of space, the target was gone or truncated; and a
+target hard-linked to a file outside the roots changed there too (`cp -al`,
+`rsync --link-dest`).
+
+## Decision
+
+Every copy is made under a temporary name (`.emrs-dirdiff-XXXXXX`) in the
+target's directory and renamed into place when it is complete. A kind
+difference is replaced in this order: copy, move the old target aside (or
+to the trash), rename the copy, delete what was moved aside. A quit stops
+the copying, not the last step. Both sides are checked again before the
+last step, and a target directory that cannot be deleted whole for lack of
+permissions is refused before the copy.
+
+## Consequences
+
+- An entry that fails leaves its target as it was, and no unfinished copy
+  behind. The exception is a target whose deletion fails for another reason
+  than permissions: the new entry is in place, and the error names the
+  file that holds the rest of the old one.
+- Overwriting needs write permission on the target's directory, and space
+  for the old and the new file at the same time. A write-protected file is
+  still refused.
+- The new file is another inode: other hard links keep the old contents,
+  extended attributes of the old file are lost. Mode bits and time come
+  from the source, as before. Owner and group are those of the old file
+  where the system allows it.
+- A comparison running at the same time can see the temporary name.

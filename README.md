@@ -240,8 +240,12 @@ comparison showed:
   the comparison does not know, and entries still being compared, are
   left out.
 - Copying a file overwrites the other side's file. An entry present on
-  one side only is copied whole into the other side (`copy-file`, keeping
-  times, or `copy-directory`); a symbolic link is copied as a link.
+  one side only is copied whole into the other side, keeping times and mode
+  bits; a symbolic link is copied as a link.
+- A copy is made under a temporary name beside the target and renamed into
+  place when it is complete. If it fails or is stopped, the target stays as
+  it was. Other hard links to an overwritten file keep their contents. A
+  write-protected file is not overwritten.
 - Copying a directory present on both sides copies the differences listed
   below it, one entry at a time: changed files, entries only on the source
   side, kind differences. Nothing else in it is touched: ignored, hidden
@@ -249,7 +253,9 @@ comparison showed:
   target side. To copy ignored or hidden files, compare with `i` (ignore
   files off) or with hidden files shown first.
 - A kind difference (a file on one side, a directory or link on the
-  other) is replaced: the target is deleted first, then the source copied.
+  other) is replaced: the source is copied, then the old target deleted. A
+  target directory that cannot be deleted whole for lack of permissions is
+  left alone.
 - Deleting asks which side with `read-char-choice` (A, B or both), once,
   only when an entry is present on both sides; an entry present on one
   side is deleted there. Deleting a directory deletes everything in it.
@@ -265,7 +271,7 @@ Each action asks once for the whole set. The question lists the
 operations (ten, then "and N more"), names the direction or the side, and
 says separately how many existing files will be overwritten and how many
 entries replaced, for example `Copy 4 entries A → B: 2 files overwritten,
-1 directory replaced (deleted first)`. It is `yes-or-no-p` whenever
+1 directory replaced (deleted)`. It is `yes-or-no-p` whenever
 anything is overwritten, replaced or deleted, else `y-or-n-p`.
 
 Before each operation the entry is checked on disk against the
@@ -281,7 +287,8 @@ named `~` is not the home directory.
   takes a while for large directories.
 - An action stops at the first error and shows a warning with the path
   and how many operations were done. `C-g` stops it too and says how many
-  were done. What was done stays done.
+  were done. What was done stays done. A directory being deleted when the
+  action stops may be deleted in part.
 - Afterwards every path an operation ran on is compared again. A mark is
   cleared when every operation on its path succeeded. These rescans wait
   while another comparison is running, one at a time.

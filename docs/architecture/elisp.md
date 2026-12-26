@@ -136,8 +136,7 @@ point, leaving out entries below another target and refusing unknown
 paths and entries still `comparing`. The action is planned from the model
 as a list of operations on single entries: `emrs-dirdiff--plan-copy` turns
 a one-sided entry into `new`, a changed file into `overwrite`, a changed
-link into `relink`, a kind difference into `replace` (target deleted, then
-source copied), and a directory present on both sides into the operations
+link into `relink`, a kind difference into `replace`, and a directory present on both sides into the operations
 for the differences listed below it, walking `--children`. Identical
 entries, target-only entries, `error` entries and special files are left
 out with a reason. `emrs-dirdiff--plan-delete` makes one `delete` per
@@ -157,6 +156,16 @@ applies. `emrs-dirdiff--perform` runs the operations in order; on the
 first error, or a quit, it stops and reports "N of M done", queues the
 rescan of every target an operation ran on and clears the mark of a target
 only when all its operations were done.
+
+`emrs-dirdiff--op-copy` makes every copy under a name from
+`emrs-dirdiff--temporary-name` in the target's directory, checks the
+operation again and renames the copy into place (ADR 0005).
+`emrs-dirdiff--perform` binds `inhibit-quit`; only the copying and deletions
+of their own bind it back to nil, so a quit cannot split the last step from
+its count. `emrs-dirdiff--put-in-place` swaps the entries of a `replace`.
+`emrs-dirdiff--discard` removes the copy after an error or a quit, without
+the trash. `emrs-dirdiff--check-deletable` refuses a directory that cannot
+be emptied before anything in it is deleted.
 
 ## Rescan queue
 

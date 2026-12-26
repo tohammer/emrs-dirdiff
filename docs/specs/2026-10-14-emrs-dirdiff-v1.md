@@ -282,10 +282,13 @@ An action works only on what the comparison showed (ADR 0002):
   only on the source side, kind clashes), never the directory as a whole.
   Ignored, hidden and identical files are not touched.
 - A one-sided entry is copied whole to the other side
-  (`copy-directory` into a path that does not exist yet). Symbolic links
-  are copied as links, never followed.
-- A kind clash at the target is replaced: the target is deleted (to the
-  trash when `delete-by-moving-to-trash` is set) and the source copied.
+  (into a path that does not exist yet). Symbolic links are copied as
+  links, never followed.
+- A kind clash at the target is replaced: the source is copied, then the
+  target deleted (to the trash when `delete-by-moving-to-trash` is set).
+- Every copy is made under a temporary name beside the target and renamed
+  into place when it is complete. An entry that fails, or is stopped with
+  `C-g`, leaves its target as it was (ADR 0005).
 - Before each operation, the entry on disk is checked against the
   comparison: same kind on each side involved, and for files the same
   size and modification time. Every component of the target's parent
@@ -295,7 +298,7 @@ An action works only on what the comparison showed (ADR 0002):
 - Relative paths are joined to the root without `~` expansion.
 - The confirmation lists the operations (up to ten, then a count), names
   the direction or side, and states separately how many existing files
-  will be overwritten and how many entries replaced (deleted first).
+  will be overwritten and how many entries replaced (deleted).
   One question for the whole action.
 - An action stops at the first error, reports how many operations were
   done, and rescans every affected path. `C-g` during an action reports

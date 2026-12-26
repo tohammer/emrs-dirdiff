@@ -1621,7 +1621,7 @@ That is an item, a directory or a cached identical file."
 ;; An operation is a plist (:op OP :path PATH :target TARGET :item ITEM
 ;; :from SIDE :to SIDE) for a copy, OP one of `new' (the target does not
 ;; exist), `overwrite' (a file), `relink' (a symbolic link) and `replace'
-;; (a kind difference: delete the target, then copy), or (:op delete
+;; (a kind difference: copy, then delete the old target), or (:op delete
 ;; :path PATH :target TARGET :item ITEM :side SIDE).  TARGET is the
 ;; marked entry or entry at point the operation belongs to; ITEM is nil
 ;; for a directory present on both sides.
@@ -1747,12 +1747,66 @@ operation out of the root."
 
 ;;;;; Running
 
+;; A copy never writes into the target.  It is made under a temporary
+;; name in the target's directory and renamed into place once it is
+;; complete, so an error or a quit leaves the target as it was, and other
+;; hard links to an overwritten file keep their contents.
+
+(defun emrs-dirdiff--directory-p (file)
+  "Non-nil when FILE is a directory, not a symbolic link to one."
+  (eq (car (file-attributes file)) t))
+
+(defun emrs-dirdiff--dir-files (dir)
+  "Return the absolute names of everything directly in DIR."
+  (directory-files dir t directory-files-no-dot-files-regexp t))
+
+(defun emrs-dirdiff--check-deletable (dir)
+  "Signal an error if a directory at or below DIR cannot be emptied.
+`delete-directory' would find out half way."
+  (let ((files (emrs-dirdiff--dir-files dir)))
+    (when (and files (not (file-writable-p dir)))
+      (error "Cannot delete the files in %s: Permission denied" dir))
+    (dolist (file files)
+      (when (emrs-dirdiff--directory-p file)
+        (emrs-dirdiff--check-deletable file)))))
+
 (defun emrs-dirdiff--delete-file (file)
   "Delete FILE, a directory with its contents; honour `delete-by-moving-to-trash'.
-A symbolic link is deleted, not what it points to."
-  (if (eq (car (file-attributes file)) t)
-      (delete-directory file t t)
+A symbolic link is deleted, not what it points to.  A directory that
+cannot be deleted whole for lack of permissions is left as it is."
+  (if (emrs-dirdiff--directory-p file)
+      (progn
+        ;; The trash takes a directory as a whole.
+        (unless delete-by-moving-to-trash
+          (emrs-dirdiff--check-deletable file))
+        (delete-directory file t t))
     (delete-file file t)))
+
+(defun emrs-dirdiff--temporary-name (file)
+  "Return an unused file name in the directory of FILE."
+  (make-temp-name (concat (file-name-directory file) ".emrs-dirdiff-")))
+
+(defun emrs-dirdiff--make-deletable (dir)
+  "Give the user all permissions on DIR and the directories below it."
+  (set-file-modes dir #o700 'nofollow)
+  (dolist (file (emrs-dirdiff--dir-files dir))
+    (when (emrs-dirdiff--directory-p file)
+      (emrs-dirdiff--make-deletable file))))
+
+(defun emrs-dirdiff--discard (file)
+  "Delete the unfinished copy FILE, if it exists; it never goes to the trash."
+  (condition-case err
+      (cond
+       ((emrs-dirdiff--directory-p file)
+        ;; It may hold copies of write-protected directories.
+        (emrs-dirdiff--make-deletable file)
+        (delete-directory file t))
+       ((file-attributes file) (delete-file file)))
+    (error
+     (display-warning 'emrs-dirdiff
+                      (format "The unfinished copy %s could not be deleted: %s"
+                              file (error-message-string err))
+                      :error))))
 
 (defun emrs-dirdiff--copy-new (src dst)
   "Copy SRC to DST, which does not exist; a link as a link, times kept."
@@ -1762,20 +1816,82 @@ A symbolic link is deleted, not what it points to."
     ("link" (make-symbolic-link (file-symlink-p src) dst nil))
     (_ (error "Cannot copy %s" src))))
 
+(defun emrs-dirdiff--copy-over (src old dst)
+  "Copy the file SRC to DST, a new file that is to replace the file OLD.
+DST gets the owner and group of OLD where the system allows it."
+  ;; Renaming over a write-protected file would work; refuse it, as
+  ;; writing into it would.
+  (unless (file-writable-p old)
+    (error "%s is write-protected" old))
+  (emrs-dirdiff--copy-new src dst)
+  (cl-flet ((owner (file)
+              (let ((attrs (file-attributes file 'integer)))
+                (cons (file-attribute-user-id attrs) (file-attribute-group-id attrs)))))
+    (unless (or (equal (owner old) (owner dst)) (not (file-readable-p old)))
+      ;; Lisp cannot change an owner, but `copy-file' can keep one: copy
+      ;; OLD with its owner, then write SRC into that copy.
+      (delete-file dst)
+      (copy-file old dst nil nil t nil)
+      (set-file-modes dst #o600)
+      (copy-file src dst t t nil t))))
+
+(defun emrs-dirdiff--put-in-place (new dst)
+  "Replace DST, of another kind, by the finished copy NEW beside it.
+DST goes to the trash when `delete-by-moving-to-trash' is set."
+  (if delete-by-moving-to-trash
+      (progn
+        (emrs-dirdiff--delete-file dst)
+        (rename-file new dst))
+    (let ((old (emrs-dirdiff--temporary-name dst)))
+      (rename-file dst old)
+      (condition-case err
+          (rename-file new dst)
+        (error
+         (rename-file old dst)
+         (signal (car err) (cdr err))))
+      (condition-case err
+          (emrs-dirdiff--delete-file old)
+        (error
+         (error "It was replaced, but what was there before could not be deleted and is now %s: %s"
+                old (error-message-string err)))))))
+
+(defun emrs-dirdiff--op-copy (op)
+  "Run OP, a copy: make the copy beside the target, then put it in place.
+Call it with `inhibit-quit' set.  A quit stops the copying but not the
+last step, so the target is either as it was or complete."
+  (let* ((path (plist-get op :path))
+         (src (emrs-dirdiff--file path (plist-get op :from)))
+         (dst (emrs-dirdiff--file path (plist-get op :to)))
+         (new (emrs-dirdiff--temporary-name dst)))
+    (unwind-protect
+        (progn
+          (let ((inhibit-quit nil))
+            (pcase (plist-get op :op)
+              ('overwrite (emrs-dirdiff--copy-over src dst new))
+              ('replace
+               ;; Find out before the copy, which can take long.
+               (when (and (not delete-by-moving-to-trash)
+                          (emrs-dirdiff--directory-p dst))
+                 (emrs-dirdiff--check-deletable dst))
+               (emrs-dirdiff--copy-new src new))
+              (_ (emrs-dirdiff--copy-new src new))))
+          ;; Other programs may have changed either side meanwhile.
+          (when-let* ((problem (emrs-dirdiff--op-problem op)))
+            (error "It was %s" problem))
+          (pcase (plist-get op :op)
+            ('new (rename-file new dst))
+            ((or 'overwrite 'relink) (rename-file new dst t))
+            ('replace (emrs-dirdiff--put-in-place new dst))))
+      (emrs-dirdiff--discard new))))
+
 (defun emrs-dirdiff--op-run (op)
-  "Run the operation OP (see the commentary of this section)."
-  (let ((path (plist-get op :path)))
-    (if (eq (plist-get op :op) 'delete)
-        (emrs-dirdiff--delete-file (emrs-dirdiff--file path (plist-get op :side)))
-      (let ((src (emrs-dirdiff--file path (plist-get op :from)))
-            (dst (emrs-dirdiff--file path (plist-get op :to))))
-        (pcase (plist-get op :op)
-          ('new (emrs-dirdiff--copy-new src dst))
-          ('overwrite (copy-file src dst t t nil t))
-          ('relink (make-symbolic-link (file-symlink-p src) dst t))
-          ('replace
-           (emrs-dirdiff--delete-file dst)
-           (emrs-dirdiff--copy-new src dst)))))))
+  "Run the operation OP (see the commentary of this section).
+Call it with `inhibit-quit' set."
+  (if (eq (plist-get op :op) 'delete)
+      (let ((inhibit-quit nil))
+        (emrs-dirdiff--delete-file
+         (emrs-dirdiff--file (plist-get op :path) (plist-get op :side))))
+    (emrs-dirdiff--op-copy op)))
 
 (defun emrs-dirdiff--rescan-paths (paths)
   "Compare PATHS again, one after the other, once no stream is running."
@@ -1823,7 +1939,9 @@ target is cleared when all its operations were done."
                     (push (cons (plist-get op :path) problem) skipped)
                   (cl-pushnew target touched :test #'equal)
                   (condition-case err
-                      (progn
+                      ;; A quit that arrives in the last step of a copy
+                      ;; takes effect once the copy is counted.
+                      (let ((inhibit-quit t))
                         (emrs-dirdiff--op-run op)
                         (cl-incf done)
                         (cl-incf (cdr (gethash target counts))))
@@ -1952,7 +2070,7 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
                                    (format "%s overwritten"
                                            (emrs-dirdiff--count-noun overwritten "file" "files")))
                               (and replaced
-                                   (format "%s replaced (deleted first)"
+                                   (format "%s replaced (deleted)"
                                            (emrs-dirdiff--count-noun (length replaced)
                                                                      (car noun) (cadr noun))))))))
     (format "Copy %s %s%s:\n%s%s\nProceed? "

@@ -12,7 +12,8 @@ a Rust module (emrs service `"dirdiff"`) walks and compares two trees on
 a thread pool and streams the differences to an Elisp package, which
 shows them in one buffer as a tree or as sections (ADR 0001). Copy and
 delete act only on what the comparison showed (ADR 0002) and rescans run
-one at a time (ADR 0003). Timing against `diff -rq`:
+one at a time (ADR 0003); a copy is renamed into place when complete
+(ADR 0005). Timing against `diff -rq`:
 [`benchmark.md`](benchmark.md).
 
 ## Components
