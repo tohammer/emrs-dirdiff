@@ -1766,7 +1766,8 @@ That is an item, a directory or a cached identical file."
 ;; marked entry or entry at point the operation belongs to; ITEM is nil
 ;; for a directory present on both sides.  A `delete' and a `replace' have
 ;; :seen too, what they delete as it was on disk when the question was
-;; asked (see `emrs-dirdiff--seen').
+;; asked, and :unshown, what of it the comparison did not show (see
+;; `emrs-dirdiff--seen' and the comment below it).
 
 (defun emrs-dirdiff--targets ()
   "Return (ENTRIES . REFUSED): what an action works on.
@@ -1862,31 +1863,48 @@ link, so its time tells."
                (emrs-dirdiff--meta-matches-p disk meta)))))))
 
 (defun emrs-dirdiff--survey (dir)
-  "Return (FILES UNREADABLE ENTRIES), what is in DIR on disk.
-FILES counts everything but directories, UNREADABLE the directories that
-could not be listed.  ENTRIES lists (PATH TYPE SIZE MTIME) of all of it."
-  (let ((files 0) (unreadable 0) entries)
+  "Return what is in the directory DIR on disk, a list of entries.
+An entry is (PATH TYPE SIZE MTIME CTIME), TYPE as in `file-attributes', or
+`unreadable' for a directory that could not be listed; SIZE and MTIME are
+nil for directories.  The first entry is DIR itself with the PATH \"\"; a
+directory comes before what is in it."
+  (let (entries)
     (cl-labels
-        ((walk (dir prefix)
-           (pcase-dolist (`(,name . ,attrs)
-                          (condition-case nil
-                              (directory-files-and-attributes
-                               dir nil directory-files-no-dot-files-regexp t 'integer)
-                            (file-error (cl-incf unreadable) nil)))
-             (let ((path (concat prefix name))
-                   (dirp (eq (file-attribute-type attrs) t)))
-               (unless dirp (cl-incf files))
-               (push (list path (file-attribute-type attrs)
-                           (unless dirp (file-attribute-size attrs))
-                           (unless dirp (file-attribute-modification-time attrs)))
-                     entries)
-               (when dirp
-                 (walk (concat (file-name-as-directory dir) name) (concat path "/")))))))
-      (walk dir ""))
-    (list files unreadable (sort entries (lambda (x y) (string< (car x) (car y)))))))
+        ((walk (dir path attrs)
+           (let* ((files (condition-case nil
+                             (directory-files-and-attributes
+                              dir nil directory-files-no-dot-files-regexp nil 'integer)
+                           (file-error 'unreadable)))
+                  (prefix (if (equal path "") "" (concat path "/"))))
+             (push (list path (if (listp files) t files) nil nil
+                         (file-attribute-status-change-time attrs))
+                   entries)
+             (when (listp files)
+               (pcase-dolist (`(,name . ,attrs) files)
+                 (if (eq (file-attribute-type attrs) t)
+                     (walk (concat (file-name-as-directory dir) name) (concat prefix name) attrs)
+                   (push (list (concat prefix name) (file-attribute-type attrs)
+                               (file-attribute-size attrs)
+                               (file-attribute-modification-time attrs)
+                               (file-attribute-status-change-time attrs))
+                         entries)))))))
+      (walk dir "" (file-attributes dir)))
+    (nreverse entries)))
 
-(defun emrs-dirdiff--seen (path side)
-  "Return (DISK . SURVEY): what is at PATH on SIDE when a question is asked.
+(defun emrs-dirdiff--newest-change (entries)
+  "Return the newest status change among ENTRIES of a survey.
+In microseconds, as the module sends it in `:changed'."
+  (let ((newest 0))
+    (dolist (entry entries)
+      (setq newest (max newest (car (time-convert (nth 4 entry) 1000000)))))
+    newest))
+
+(defun emrs-dirdiff--survey-files (entries)
+  "Return how many of the ENTRIES of a survey are not directories."
+  (cl-count-if-not (lambda (entry) (memq (nth 1 entry) '(t unreadable))) entries))
+
+(defun emrs-dirdiff--look (path side)
+  "Return (DISK . SURVEY): what is at PATH on SIDE now.
 SURVEY is nil unless it is a directory.  Nil when it cannot be examined."
   (let ((file (emrs-dirdiff--file path side)))
     (condition-case nil
@@ -1894,62 +1912,117 @@ SURVEY is nil unless it is a directory.  Nil when it cannot be examined."
           (cons disk (and (equal (car disk) "dir") (emrs-dirdiff--survey file))))
       (file-error nil))))
 
-(defun emrs-dirdiff--shown-files (path side)
-  "Return how many files the comparison showed below the directory PATH on SIDE.
-PATH is present on both sides."
-  (let ((sum (gethash path emrs-dirdiff--done 0))
-        (only (if (eq side 'a) "only-a" "only-b")))
-    (cl-labels
-        ((walk (dir)
-           (when-let* ((children (gethash dir emrs-dirdiff--children)))
-             (maphash
-              (lambda (child _)
-                (let* ((item (gethash child emrs-dirdiff--items))
-                       (status (plist-get item :status))
-                       (dirp (equal (plist-get item :kind) "dir")))
-                  (cond
-                   ((null item) (walk child))
-                   ((equal status only)
-                    (cl-incf sum (if dirp (or (plist-get item :files) 0) 1)))
-                   ((equal status "changed") (cl-incf sum))
-                   ;; The contents of its directory were not listed.  The
-                   ;; item has only the kind on side A.
-                   ((equal status "kind")
-                    (unless (if (eq side 'a)
-                                dirp
-                              (equal "dir" (car (ignore-errors
-                                                  (emrs-dirdiff--disk
-                                                   (emrs-dirdiff--file child side))))))
-                      (cl-incf sum))))))
-              children))))
-      (walk path))
-    sum))
+(defun emrs-dirdiff--seen (look)
+  "Return the part of LOOK that must not change while a question is open.
+Not the times of status changes: deleting one of two hard links changes
+that of the other."
+  (cons (car look)
+        (mapcar (lambda (entry) (take 4 entry)) (cdr look))))
 
-(defun emrs-dirdiff--unshown-files (op)
-  "Return how many files OP deletes that the comparison did not show.
-They are ignored, hidden, in a `.git' directory or new, or below a
-directory that differs in kind."
-  (pcase (plist-get op :seen)
-    (`(,_ ,files . ,_)
-     (let ((item (plist-get op :item)))
-       (max 0 (- files
-                 (cond
-                  ((null item) (emrs-dirdiff--shown-files (plist-get op :path)
-                                                          (plist-get op :side)))
-                  ((member (plist-get item :status) '("only-a" "only-b"))
-                   (or (plist-get item :files) 0))
-                  (t 0))))))
-    (_ 0)))
+;; A question about a directory names what the comparison did not show:
+;; UNSHOWN is (FILES . CHANGED), how many files it does not know, and
+;; whether what it knows has changed since.
+
+(defun emrs-dirdiff--unshown-one-sided (item entries)
+  "Return UNSHOWN for the directory of the one-sided ITEM, now ENTRIES.
+Its files are known by number only.  The time of the last change tells
+whether they are still the same; older modules do not send it."
+  (let ((files (emrs-dirdiff--survey-files entries))
+        (shown (or (plist-get item :files) 0))
+        (changed (plist-get item :changed)))
+    (cons (max 0 (- files shown))
+          (or (< files shown)
+              (and changed (/= changed (emrs-dirdiff--newest-change entries)))))))
+
+(defun emrs-dirdiff--unshown-both-sides (dir side entries)
+  "Return UNSHOWN for DIR, present on both sides, which has ENTRIES on SIDE.
+Each is looked up by name among the items and the identical entries."
+  (let ((known (make-hash-table :test 'equal))
+        (inside (make-hash-table :test 'equal)) ; directory -> `unshown' or a one-sided one
+        (one-sided (make-hash-table :test 'equal)) ; that one -> its entries, last first
+        (only (if (eq side 'a) "only-a" "only-b"))
+        (meta (if (eq side 'a) :a :b))
+        (files 0)
+        (changed nil))
+    ;; Without the module's answer they count as not shown.
+    (when emrs-dirdiff--instance
+      (dolist (item (condition-case nil
+                        (emrs-call-sync emrs-dirdiff--instance
+                                        (list :same :dir dir :below t) 30)
+                      (emrs-error nil)))
+        (puthash (plist-get item :path) item known)))
+    (dolist (entry (cdr entries))
+      (pcase-let* ((`(,name ,type ,size ,mtime . ,_) entry)
+                   (path (concat dir "/" name))
+                   (dirp (memq type '(t unreadable)))
+                   (item (or (gethash path emrs-dirdiff--items) (gethash path known)))
+                   (status (plist-get item :status))
+                   (within (gethash (emrs-dirdiff--parent path) inside)))
+        (cond
+         ((and within (not (eq within 'unshown)))
+          (push entry (gethash within one-sided))
+          (when dirp (puthash path within inside)))
+         (dirp
+          (cond
+           (within (puthash path within inside))
+           ((and (equal status only) (equal (plist-get item :kind) "dir"))
+            (puthash path path inside)
+            (push entry (gethash path one-sided)))
+           ;; One present on both sides has no item.
+           ((or item (not (or (gethash path emrs-dirdiff--children)
+                              (gethash path emrs-dirdiff--done))))
+            (puthash path 'unshown inside))))
+         ((or within (not (member status (list only "changed" "same" "kind")))
+              ;; It was a directory.  Of a kind difference the item has
+              ;; only the kind on side A.
+              (and (equal (plist-get item :kind) "dir")
+                   (not (and (eq side 'b) (equal status "kind")))))
+          (cl-incf files))
+         ((not (emrs-dirdiff--meta-matches-p
+                (list "file" size (floor (float-time mtime))) (plist-get item meta)))
+          (setq changed t)))))
+    (maphash (lambda (path entries)
+               (pcase-let ((`(,more . ,other)
+                            (emrs-dirdiff--unshown-one-sided
+                             (gethash path emrs-dirdiff--items) entries)))
+                 (cl-incf files more)
+                 (when other (setq changed t))))
+             one-sided)
+    (cons files changed)))
+
+(defun emrs-dirdiff--unshown (path side item entries)
+  "Return UNSHOWN for the directory PATH with ITEM, now ENTRIES on SIDE.
+Files not shown are ignored, hidden, in a `.git' directory or new, or in
+the directory of a kind difference, which is not listed."
+  (cond
+   ((null entries) (list 0))
+   ((null item) (emrs-dirdiff--unshown-both-sides path side entries))
+   ((member (plist-get item :status) '("only-a" "only-b"))
+    (emrs-dirdiff--unshown-one-sided item entries))
+   (t (list (emrs-dirdiff--survey-files entries)))))
+
+(defun emrs-dirdiff--deleting (path side item)
+  "Return the properties of an operation that deletes PATH with ITEM on SIDE.
+See the commentary of this section."
+  (let ((look (emrs-dirdiff--look path side)))
+    (list :seen (and look (emrs-dirdiff--seen look))
+          :unshown (emrs-dirdiff--unshown path side item (cdr look)))))
+
+(defun emrs-dirdiff--unshown-files (ops)
+  "Return how many files OPS delete that the comparison did not show."
+  (apply #'+ (mapcar (lambda (op) (or (car (plist-get op :unshown)) 0)) ops)))
 
 (defun emrs-dirdiff--unshown-text (op)
   "Return what a question says about files OP deletes unseen, or \"\"."
-  (let ((unshown (emrs-dirdiff--unshown-files op))
-        (unreadable (or (nth 2 (plist-get op :seen)) 0)))
-    (concat (if (> unshown 0)
+  (pcase-let ((`(,files . ,changed) (plist-get op :unshown)))
+    (concat (if (and files (> files 0))
                 (format "; %s in it not in the comparison"
-                        (emrs-dirdiff--plural unshown "file"))
+                        (emrs-dirdiff--plural files "file"))
               "")
-            (if (> unreadable 0) "; part of it cannot be read" ""))))
+            (if changed "; changed since the comparison" "")
+            (if (cl-find 'unreadable (cdr (plist-get op :seen)) :key #'cadr)
+                "; part of it cannot be read"
+              ""))))
 
 (defun emrs-dirdiff--root-id (side)
   "Return the file identifier of the root of SIDE; nil if it is no directory."
@@ -2011,7 +2084,8 @@ there, without it."
          ;; What the question was about, a directory with everything in it.
          ((when-let* ((seen (plist-get op :seen)))
             (not (equal seen (emrs-dirdiff--seen
-                              path (or (plist-get op :side) (plist-get op :to))))))
+                              (emrs-dirdiff--look
+                               path (or (plist-get op :side) (plist-get op :to)))))))
           "changed since the question"))
       (file-error (format "cannot be checked: %s" (error-message-string err))))))
 
@@ -2306,7 +2380,7 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
            (push (append (list :op kind :path path :target target :item item
                                :from from :to to)
                          (and (eq kind 'replace)
-                              (list :seen (emrs-dirdiff--seen path to))))
+                              (emrs-dirdiff--deleting path to item)))
                  ops))
          (item-ops (target path item top)
            (let ((status (plist-get item :status))
@@ -2373,7 +2447,7 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
          (replaced (cl-remove-if-not (lambda (op) (eq (plist-get op :op) 'replace)) ops))
          (noun (emrs-dirdiff--kind-noun
                 (mapcar (lambda (op) (caar (plist-get op :seen))) replaced)))
-         (unshown (apply #'+ (mapcar #'emrs-dirdiff--unshown-files replaced)))
+         (unshown (emrs-dirdiff--unshown-files replaced))
          (effects (delq nil
                         (list (and (> overwritten 0)
                                    (format "%s overwritten"
@@ -2469,8 +2543,8 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
           (when (cdr sides)
             (setq sides (pcase choice (?a '(a)) (?b '(b)) (_ '(a b)))))
           (dolist (side sides)
-            (push (list :op 'delete :path path :target path :item item :side side
-                        :seen (emrs-dirdiff--seen path side))
+            (push (append (list :op 'delete :path path :target path :item item :side side)
+                          (emrs-dirdiff--deleting path side item))
                   ops)))))
     (cons (nreverse ops) (nreverse left-out))))
 
@@ -2481,8 +2555,9 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
         (dirs (cl-count-if (lambda (op)
                              (equal (caar (plist-get op :seen)) "dir"))
                            ops))
-        (unshown (apply #'+ (mapcar #'emrs-dirdiff--unshown-files ops))))
-    (format "Delete %s (%s)%s%s:\n%s%s\nProceed? "
+        (unshown (emrs-dirdiff--unshown-files ops))
+        (changed (cl-count-if (lambda (op) (cdr (plist-get op :unshown))) ops)))
+    (format "Delete %s (%s)%s%s%s:\n%s%s\nProceed? "
             (emrs-dirdiff--count-noun (length ops) "entry" "entries")
             (mapconcat #'identity
                        (delq nil (list (and (> in-a 0) (format "%d in A" in-a))
@@ -2494,6 +2569,9 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
               "")
             (if (> unshown 0)
                 (format ", %s not in the comparison" (emrs-dirdiff--plural unshown "file"))
+              "")
+            (if (> changed 0)
+                (format ", %d changed since the comparison" changed)
               "")
             (emrs-dirdiff--path-list
              (mapcar (lambda (op)

@@ -110,6 +110,9 @@ pub struct Item {
     pub lines: Option<(u32, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<u64>,
+    /// For a directory on one side: [`walk::newest_change`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,6 +175,13 @@ impl Store {
     /// The identical entries directly in `dir`, sorted by name.
     pub fn same_in(&self, dir: &Path) -> Vec<Item> {
         self.dirs.get(dir).map(|entries| entries.values().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The identical entries in `dir` and below it, sorted by directory.
+    pub fn same_below(&self, dir: &Path) -> Vec<Item> {
+        let mut dirs: Vec<_> = self.dirs.iter().filter(|(d, _)| d.starts_with(dir)).collect();
+        dirs.sort_by_key(|(d, _)| *d);
+        dirs.into_iter().flat_map(|(_, entries)| entries.values().cloned()).collect()
     }
 
     /// Make room for a comparison of `rel`. What a rescan replaces is kept
@@ -530,11 +540,14 @@ fn one_sided(
     let rules = rules.clone();
     submit(job, node.clone(), rel, Task::Entry(Some(Kind::Dir)), move |job| {
         let opts = &job.settings.walk;
+        // Before the count, so that a change in between shows as one later.
+        let changed = walk::newest_change(&path, &|| job.cancelled());
         let files = walk::count_files(&path, &rules.child(&path, opts), opts, &|| job.cancelled());
         if job.cancelled() {
             return false;
         }
         item.files = Some(files);
+        item.changed = changed;
         job.emit(item);
         true
     });
@@ -649,7 +662,11 @@ fn settle(job: &Job, finished: bool) -> bool {
     if job.stop.swap(true, Ordering::SeqCst) {
         return false;
     }
-    if finished { store.commit() } else { store.rollback() }
+    if finished {
+        store.commit()
+    } else {
+        store.rollback()
+    }
     true
 }
 

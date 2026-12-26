@@ -55,7 +55,11 @@ chain) and pairs entries by name. Special files are told apart
 `std::os::unix::fs::FileTypeExt`; one unknown kind elsewhere). Two of the
 same kind are the same, different kinds have status `kind`; Lisp sees
 `:kind "other"` for all of them. `count_files` counts the files of a
-one-sided directory.
+one-sided directory. `newest_change` finds the newest status change (ctime)
+in it, for the item's `:changed`; it includes what comparisons skip,
+because Elisp repeats it on disk without the ignore rules. A change within
+the same tick of the file system's clock (a few milliseconds) as the last
+one before the comparison is not noticed.
 
 A rescan of a single entry (`:compare :path "x/y"`) walks the parent path
 from each root with `symlink_metadata` (`walk::rules_along`). The result is

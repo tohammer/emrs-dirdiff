@@ -278,7 +278,9 @@ overwritten, 1 directory replaced (deleted)`. For a directory that is
 deleted or replaced, it counts the files on disk and names those the
 comparison did not show, for example `build (A; 3 files in it not in the
 comparison)`: ignored and hidden files, those in `.git`, files added
-since, and everything in the directory of a kind difference. It is
+since, and everything in the directory of a kind difference. It says
+"changed since the comparison" when files that the comparison did show
+were edited, renamed or removed since; `g` shows how. It is
 `yes-or-no-p` whenever anything is overwritten, replaced or deleted,
 else `y-or-n-p`.
 

@@ -112,7 +112,7 @@ Requests:
 | Request | Answer |
 |---|---|
 | `(:compare :path P :by :content\|:size-time :ignore-files BOOL :whitespace BOOL :hidden BOOL)` | A stream of entries (below) for the subtree at relative path `P` (`""` is the whole comparison). A new `:compare` cancels a running one of the same instance. The results of `P` replace those stored for `P` |
-| `(:same :dir P)` | The identical entries other than directories directly in directory `P`, as a list of entries with status `"same"` and both `:a` and `:b`, sorted by name; `nil` (the empty list) for an unknown directory. Directories present on both sides are known from their `done` items |
+| `(:same :dir P :below BOOL)` | The identical entries other than directories directly in directory `P`, as a list of entries with status `"same"` and both `:a` and `:b`, sorted by name; `nil` (the empty list) for an unknown directory. With `:below t` (default nil) also those of every directory below `P`. Directories present on both sides are known from their `done` items |
 | `(:cancel)` | Answers `nil`. Stops a running comparison; its stream ends with status `failed` and the error `(:kind service :message "cancelled" :data nil)` (emrs gives the module no way to end a stream `cancelled`; a stream cancelled from Elisp with `emrs-cancel` ends `cancelled` as usual). A stream stopped by a newer `:compare` ends the same way |
 
 `:by` takes the keywords `:content` and `:size-time`; the three options
@@ -129,6 +129,7 @@ Stream items are plists. Keys whose value would be `nil` are left out, so
  :b (:size 4300 :mtime 1760403600.0)
  :lines (12 4)                ; a list (ADDED REMOVED), for changed text files; left out otherwise
  :files 2                     ; for a directory present on one side: files below it
+ :changed 1760403600000000    ; for the same: newest status change (ctime) below it, skipped entries included, in microseconds; left out where the system has none
  :same 37                     ; for done: identical files below this directory
  :message "Permission denied") ; for error
 ```
@@ -323,8 +324,8 @@ An action works only on what the comparison showed (ADR 0002):
 - The confirmation lists the operations (up to ten, then a count), names
   the direction or side, and states separately how many existing files
   will be overwritten and how many entries replaced (deleted). For
-  directories to be deleted it counts the files on disk and names those
-  that the comparison did not show.
+  directories to be deleted it counts the files on disk that the
+  comparison did not show, and says when what it showed has changed since.
   One question for the whole action.
 - An action stops at the first error, reports how many operations were
   done, and rescans every affected path. `C-g` during an action reports

@@ -449,6 +449,35 @@ pub fn count_files(dir: &Path, rules: &Rules, opts: &Options, cancelled: &dyn Fn
     count
 }
 
+/// The newest status change (ctime) of `dir` and everything below it, in
+/// microseconds since the epoch. Everything counts, also what a comparison
+/// skips (`.git`, ignored and hidden entries), so that Elisp can repeat it
+/// without the rules: whatever is added, removed, renamed or edited after
+/// this call makes it larger, even where the modification time is set back.
+/// Entries that cannot be read contribute nothing. None where the system
+/// has no such time, or once `cancelled` returns true.
+#[cfg(unix)]
+pub fn newest_change(dir: &Path, cancelled: &dyn Fn() -> bool) -> Option<i64> {
+    use std::os::unix::fs::MetadataExt;
+    let changed = |md: &fs::Metadata| md.ctime() * 1_000_000 + md.ctime_nsec() / 1000;
+    let mut newest = fs::symlink_metadata(dir).map(|md| changed(&md)).ok();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if cancelled() {
+            return None;
+        }
+        // Of the entry itself; a symbolic link is not followed.
+        let Ok(md) = entry.metadata() else { continue };
+        let time = if md.is_dir() { newest_change(&entry.path(), cancelled) } else { Some(changed(&md)) };
+        newest = newest.max(time);
+    }
+    newest
+}
+
+#[cfg(not(unix))]
+pub fn newest_change(_: &Path, _: &dyn Fn() -> bool) -> Option<i64> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,6 +740,39 @@ mod tests {
         let opts = Options { ignore_files: false, hidden: true };
         assert_eq!(count_files(&d, &Rules::default(), &opts, &never), 7);
         assert_eq!(count_files(&d, &rules, &OPTS, &|| true), 0);
+    }
+
+    #[test]
+    fn newest_change_sees_every_change() {
+        let t = TempDir::new().unwrap();
+        let d = t.path().join("d");
+        for f in ["x", "sub/y", "sub/z", ".git/config", ".hidden"] {
+            touch(&d, f, "old");
+        }
+        let newest = || newest_change(&d, &|| false).unwrap();
+        let old_time = fs::metadata(d.join("x")).unwrap().modified().unwrap();
+        let steps: [(&str, &dyn Fn()); 6] = [
+            ("removed", &|| fs::remove_file(d.join("sub/z")).unwrap()),
+            ("renamed", &|| fs::rename(d.join("sub/y"), d.join("sub/w")).unwrap()),
+            ("added", &|| touch(&d, "sub/new/deep", "")),
+            ("edited, time set back", &|| {
+                fs::write(d.join("x"), "new").unwrap();
+                fs::File::options().write(true).open(d.join("x")).unwrap().set_modified(old_time).unwrap();
+            }),
+            ("skipped by comparisons", &|| touch(&d, ".git/config", "new")),
+            ("hidden", &|| fs::remove_file(d.join(".hidden")).unwrap()),
+        ];
+        let mut before = newest();
+        for (what, step) in steps {
+            // File systems take the time from a clock that ticks slowly.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(newest(), before, "nothing changed before: {what}");
+            step();
+            assert!(newest() > before, "{what}");
+            before = newest();
+        }
+        assert_eq!(newest_change(&d, &|| true), None);
+        assert_eq!(newest_change(&d.join("nowhere"), &|| false), None);
     }
 
     #[test]

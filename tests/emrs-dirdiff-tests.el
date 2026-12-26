@@ -127,10 +127,14 @@ REL is appended as it is, so a name like ~ stays below DIR."
               (should (equal (emrs-dirdiff-test--keys only-a) '(:path :kind :status :a)))
               (should (equal (plist-get only-a :status) "only-a")))
             (let ((onlyb (cdr (assoc "onlyb" by-path))))
-              (should (equal (emrs-dirdiff-test--keys onlyb) '(:path :kind :status :b :files)))
+              (should (equal (emrs-dirdiff-test--keys onlyb) '(:path :kind :status :b :files :changed)))
               (should (equal (plist-get onlyb :kind) "dir"))
               (should (equal (plist-get onlyb :status) "only-b"))
-              (should (eql (plist-get onlyb :files) 2)))
+              (should (eql (plist-get onlyb :files) 2))
+              ;; The Lisp side finds the same time on disk.
+              (should (eql (plist-get onlyb :changed)
+                           (emrs-dirdiff--newest-change
+                            (emrs-dirdiff--survey (expand-file-name "onlyb" b))))))
             (should (equal (cdr (assoc "sub" by-path))
                            '(:path "sub" :kind "dir" :status "done" :same 1)))
             (should (equal (cdr (assoc "" by-path))
@@ -1723,6 +1727,60 @@ nothing is left in it."
         (delete-file (concat b "/both/y.log"))
         (should (equal (question "both" ?b)
                        "Delete 1 entry (1 in B), 1 directory with everything in it:\n  both (B)\nProceed? "))))))
+
+(ert-deftest emrs-dirdiff-test-question-names-replaced-files ()
+  "New files are named although as many others are gone since the comparison."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (dolist (name '("d/1" "d/2" "d/sub/3" "e/1"))
+          (emrs-dirdiff-test--put a name "old"))
+        (dolist (name '("both/s1" "both/sub/s2" "both/sub/s3" "both/s4"))
+          (dolist (dir (list a b)) (emrs-dirdiff-test--put dir name "same")))
+        (emrs-dirdiff-test--put b "both/one/x" "x")
+        (emrs-dirdiff-test--put b "both/c" "c"))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (emrs-dirdiff--redraw)
+      (cl-flet ((row (path side)
+                  (emrs-dirdiff-test--goto path)
+                  (emrs-dirdiff-test--answering nil side
+                    (emrs-dirdiff-delete)
+                    (nth 1 (split-string (car emrs-dirdiff-test--prompts) "\n")))))
+        (should (equal (row "d" nil) "  d (A)"))
+        (should (equal (row "both" ?b) "  both (B)"))
+        ;; The same number of files, but others.
+        (dolist (name '("1" "2" "sub/3"))
+          (delete-file (concat a "/d/" name))
+          (emrs-dirdiff-test--put a (concat "d/" name "-new") "precious"))
+        (should (equal (row "d" nil) "  d (A; changed since the comparison)"))
+        (emrs-dirdiff-test--answering nil nil
+          (emrs-dirdiff-delete)
+          (should (string-prefix-p
+                   "Delete 1 entry (1 in A), 1 directory with everything in it, 1 changed since the comparison:\n"
+                   (car emrs-dirdiff-test--prompts))))
+        ;; An edit that puts the old time back.
+        (let ((time (file-attribute-modification-time (file-attributes (concat a "/e/1")))))
+          (emrs-dirdiff-test--put a "e/1" "new")
+          (set-file-times (concat a "/e/1") time))
+        (should (equal (row "e" nil) "  e (A; changed since the comparison)"))
+        ;; On both sides: a rename, a one-sided directory in it, an edit.
+        (rename-file (concat b "/both/sub/s2") (concat b "/both/sub/s2-new"))
+        (should (equal (row "both" ?b) "  both (B; 1 file in it not in the comparison)"))
+        (should (equal (row "both" ?a) "  both (A)"))
+        (rename-file (concat b "/both/sub/s2-new") (concat b "/both/sub/s2"))
+        (rename-file (concat b "/both/one/x") (concat b "/both/one/y"))
+        (should (equal (row "both" ?b) "  both (B; changed since the comparison)"))
+        (rename-file (concat a "/both/s1") (concat a "/both/s1-new"))
+        (emrs-dirdiff-test--put a "both/s4" "longer than it was")
+        (should (equal (row "both" ?a)
+                       "  both (A; 1 file in it not in the comparison; changed since the comparison)"))
+        ;; An item without the time of the last change, as older modules send.
+        (let ((item (gethash "d" emrs-dirdiff--items)))
+          (puthash "d" (list :path "d" :kind "dir" :status "only-a" :a (plist-get item :a) :files 3)
+                   emrs-dirdiff--items)
+          (should (equal (row "d" nil) "  d (A)"))
+          (delete-file (concat a "/d/1-new"))
+          (should (equal (row "d" nil) "  d (A; changed since the comparison)")))))))
 
 (ert-deftest emrs-dirdiff-test-unshown-files-after-single-rescans ()
   "Rescans of single entries keep the counts right that the question uses."

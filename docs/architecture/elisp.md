@@ -169,10 +169,13 @@ reported with the reason.
 
 A `delete` and a `replace` carry `:seen`, what they delete as it is on disk
 when the question is asked (`emrs-dirdiff--seen`; for a directory a survey
-of everything in it). `emrs-dirdiff--unshown-files` compares its number of
-files with what the comparison showed (`:files` of a one-sided directory;
-for one on both sides its `done` count and the items below it), and the
-question names the rest. When the operation runs, `:seen` must still hold.
+of everything in it), and `:unshown`, what of it the comparison did not
+show. A directory on both sides is compared by name with the items and the
+identical entries (one `:same` with `:below t`). Of a one-sided directory
+only the number of files is known, so files gone could hide new ones; its
+`:changed`, the newest status change below it, is compared with that on
+disk. The question names the unknown files and says "changed since the
+comparison". When the operation runs, `:seen` must still hold.
 `emrs-dirdiff--delete-refusal` refuses to delete
 an `error` entry and a directory with one below it; a directory read in
 part is told from one not read at all by its `done` item

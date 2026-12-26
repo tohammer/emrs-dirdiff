@@ -53,8 +53,12 @@ pub enum Request {
         #[serde(default = "default_true")]
         hidden: bool,
     },
-    /// `(:same :dir P)`.
-    Same { dir: String },
+    /// `(:same :dir P :below BOOL)`.
+    Same {
+        dir: String,
+        #[serde(default)]
+        below: bool,
+    },
     /// `(:cancel)`.
     Cancel,
 }
@@ -129,8 +133,13 @@ impl Service for DirdiffService {
                 let (roots, store) = (self.roots.clone(), self.store.clone());
                 ctx.spawn(move |_| session::run(pool, roots, rel, settings, store, stop, out));
             }
-            Request::Same { dir } => match session::parse_rel(&dir) {
-                Ok(rel) => reply.ok(self.store.lock().unwrap().same_in(&rel)),
+            Request::Same { dir, below } => match session::parse_rel(&dir) {
+                Ok(rel) => {
+                    let store = self.store.lock().unwrap();
+                    let items = if below { store.same_below(&rel) } else { store.same_in(&rel) };
+                    drop(store);
+                    reply.ok(items);
+                }
                 Err(error) => reply.err(error),
             },
             Request::Cancel => {
@@ -239,7 +248,7 @@ mod tests {
     }
 
     fn same(dir: &str) -> Request {
-        Request::Same { dir: dir.into() }
+        Request::Same { dir: dir.into(), below: false }
     }
 
     /// Check that the stream ended well with the summary last; return the
@@ -330,6 +339,9 @@ mod tests {
         assert_eq!(paths(&host.call::<Vec<Item>>(same("sub")).unwrap()), ["sub/same2"]);
         assert_eq!(paths(&host.call::<Vec<Item>>(same("sub/deep/")).unwrap()), ["sub/deep/same3"]);
         assert!(host.call::<Vec<Item>>(same("nowhere")).unwrap().is_empty());
+        let below = |dir: &str| Request::Same { dir: dir.into(), below: true };
+        assert_eq!(paths(&host.call::<Vec<Item>>(below("sub")).unwrap()), ["sub/same2", "sub/deep/same3"]);
+        assert_eq!(host.call::<Vec<Item>>(below("")).unwrap().len(), 5);
         assert!(host.call::<Vec<Item>>(same("../x")).is_err());
     }
 
@@ -437,6 +449,8 @@ mod tests {
         let (items, _) = split(host.call_stream::<Item>(compare("onlyb_dir")).unwrap());
         assert_eq!(items.len(), 1);
         assert_eq!((status(&items, "onlyb_dir"), items["onlyb_dir"].files), ("only-b", Some(3)));
+        assert_eq!(items["onlyb_dir"].changed, walk::newest_change(&t.b.join("onlyb_dir"), &|| false));
+        assert!(items["onlyb_dir"].changed.is_some());
 
         // A one-sided directory copied over: compared as a directory.
         for f in ["onlyb_dir/f1", "onlyb_dir/f2", "onlyb_dir/g/f3"] {
