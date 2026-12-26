@@ -197,7 +197,8 @@ its count. `emrs-dirdiff--put-in-place` swaps the entries of a `replace`:
 the old one is moved aside first and moved back when a later step fails.
 `emrs-dirdiff--discard` removes the copy after an error or a quit, without
 the trash. `emrs-dirdiff--check-deletable` refuses a directory that cannot
-be emptied before anything in it is deleted.
+be emptied, or not be removed from its parent, before anything in it is
+deleted.
 
 ## Rescan queue
 

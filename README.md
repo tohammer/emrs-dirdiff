@@ -259,8 +259,9 @@ comparison showed:
   left alone.
 - Deleting asks which side with `read-char-choice` (A, B or both), once,
   only when an entry is present on both sides; an entry present on one
-  side is deleted there. Deleting a directory deletes everything in it; a
-  directory in which something could not be compared is not deleted, because
+  side is deleted there. Deleting a directory deletes everything in it, or
+  nothing when permissions for a part of it or for its parent directory are
+  missing; a directory in which something could not be compared is not deleted, because
   that may be the only copy.
 - Deletions, including those of a replacement, use `delete-file` and
   `delete-directory` with the trash argument, so

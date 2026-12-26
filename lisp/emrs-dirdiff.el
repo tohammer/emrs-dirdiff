@@ -2105,8 +2105,11 @@ there, without it."
   (directory-files dir t directory-files-no-dot-files-regexp t))
 
 (defun emrs-dirdiff--check-deletable (dir)
-  "Signal an error if a directory at or below DIR cannot be emptied.
-`delete-directory' would find out half way."
+  "Signal an error if DIR or something below it cannot be deleted.
+For lack of permissions, that is; `delete-directory' would find out half
+way, for DIR itself only when it is empty."
+  (unless (file-writable-p (file-name-directory (directory-file-name dir)))
+    (error "Cannot delete %s: Permission denied" dir))
   (let ((files (emrs-dirdiff--dir-files dir)))
     (when (and files (not (file-writable-p dir)))
       (error "Cannot delete the files in %s: Permission denied" dir))

@@ -2244,6 +2244,25 @@ copied with its modes, times and links."
         (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
         (should (equal (emrs-dirdiff-test--tree-state b) before))))))
 
+(ert-deftest emrs-dirdiff-test-delete-in-write-protected-parent ()
+  "A directory whose parent is write-protected is not emptied by `D'."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "p/d/f" "precious")
+        (emrs-dirdiff-test--put a "p/d/sub/g" "precious")
+        (emrs-dirdiff-test--put b "p/other" "x")
+        (set-file-modes (concat a "/p") #o555))
+    (let ((before (emrs-dirdiff-test--tree-state a)))
+      (with-current-buffer buffer
+        (emrs-dirdiff-test--goto "p/d")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-delete)
+          (should (string-match-p "Permission denied"
+                                  (cadr (car emrs-dirdiff-test--warnings)))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--tree-state a) before))))))
+
 (ert-deftest emrs-dirdiff-test-trash ()
   "With `delete-by-moving-to-trash', replaced and deleted entries go to
 the trash under their own names; copies in the making do not."
