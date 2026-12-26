@@ -1659,6 +1659,32 @@ differences are copied; one whose listing failed as a whole does not expand."
       (should (member "Nothing to copy A → B: bad (could not be compared)"
                       emrs-dirdiff-test--messages)))))
 
+;;;; Point after an action
+
+(ert-deftest emrs-dirdiff-test-point-after-action ()
+  "When the entry at point is gone after an action, point goes to the next
+one beside it, else to the previous one, and to the directory only when
+nothing is left in it."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (dolist (name '("d/one" "d/three" "d/two" "e/x" "z"))
+          (emrs-dirdiff-test--put a name "a"))
+        (dolist (name '("d/same" "e/same"))
+          (emrs-dirdiff-test--put a name "s")
+          (emrs-dirdiff-test--put b name "s")))
+    (with-current-buffer buffer
+      (emrs-dirdiff-test--goto "d/three")
+      (dolist (next '("d/two" "d/one" "e"))
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-delete))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff--path-at-point) next)))
+      (should (equal (emrs-dirdiff-test--names (concat a "/d")) '("same")))
+      ;; A folded directory hides its entries: point goes to it.
+      (emrs-dirdiff-test--goto "e/x")
+      (emrs-dirdiff-toggle-fold-all)
+      (should (equal (emrs-dirdiff--path-at-point) "e")))))
+
 ;;;; What an action deletes without having shown it
 
 (ert-deftest emrs-dirdiff-test-delete-names-unshown-files ()

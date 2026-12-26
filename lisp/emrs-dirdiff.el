@@ -1118,10 +1118,29 @@ SECTION is the section whose header is at POS, or nil."
           (current-column)
           (get-text-property (line-beginning-position) 'emrs-dirdiff-section))))
 
+(defun emrs-dirdiff--position-beside (path)
+  "Return the position of the line of the entry after PATH in its directory.
+If there is none, of the one before; nil if the tree shows no other.
+An action must not leave point on the directory: the same key would act
+on all of it."
+  (when (eq emrs-dirdiff--view 'tree)
+    (let* ((parent (emrs-dirdiff--parent path))
+           (set (gethash parent emrs-dirdiff--children))
+           next previous)
+      (dolist (other (nconc (and set (hash-table-keys set))
+                            (mapcar (lambda (item) (plist-get item :path))
+                                    (emrs-dirdiff--same-items parent))))
+        (when (gethash other emrs-dirdiff--line-index)
+          (if (string< path other)
+              (when (or (not next) (string< other next)) (setq next other))
+            (when (or (not previous) (string< previous other)) (setq previous other)))))
+      (gethash (or next previous) emrs-dirdiff--line-index))))
+
 (defun emrs-dirdiff--position-find (key &optional exact)
   "Return the position KEY describes in the redrawn buffer.
-The line of the same path, else of its nearest visible ancestor, else
-the same line number.  With EXACT, return nil unless the path's own
+The line of the same path, else of the entry beside it, else the same for
+its parent directory, whose own line comes first, else the same line
+number.  With EXACT, return nil unless the path's own
 line exists."
   (pcase-let ((`(,path ,line ,column ,section) key))
     (let ((pos nil))
@@ -1129,8 +1148,9 @@ line exists."
         (setq pos (gethash path emrs-dirdiff--line-index))
         (unless exact
           (while (and (not pos) (not (equal path "")))
-            (setq path (emrs-dirdiff--parent path)
-                  pos (gethash path emrs-dirdiff--line-index)))))
+            (setq pos (emrs-dirdiff--position-beside path)
+                  path (emrs-dirdiff--parent path)
+                  pos (or pos (gethash path emrs-dirdiff--line-index))))))
       (when (and section (not pos))
         (setq pos (gethash section emrs-dirdiff--line-index)))
       (unless (and exact (not pos))

@@ -103,8 +103,9 @@ and every window's point and start as (path, line, column) from the
 `emrs-dirdiff-path` property every line carries, erases the buffer,
 inserts the header and the body from the renderer of `emrs-dirdiff--view`
 (`emrs-dirdiff--renderers`), which fills `--line-index` (path to line
-start), and puts point back on the same path, else on its nearest visible
-ancestor. When the path is missing (after `g` cleared the model), the
+start), and puts point back on the same path, else on the next entry of
+the same directory (else the previous one), else on its nearest visible
+ancestor; in the section view on the same line number. When the path is missing (after `g` cleared the model), the
 wanted position is kept and tried again on later redraws while point has
 not moved. The timer-driven redraws skip a buffer no window shows and set
 `--dirty`; `emrs-dirdiff--on-shown`, in `window-buffer-change-functions`,
