@@ -372,9 +372,9 @@ fn submit(
 /// List one directory level of both sides and dispatch its entries.
 ///
 /// A side that cannot be listed at all makes the directory one `error`
-/// item without `done`. Entries that fail individually are left out: the
-/// directory gets an `error` item saying so, its other entries are
-/// compared, and it still gets its `done`.
+/// item without `done`. When a listing breaks off, the directory gets an
+/// `error` item saying so and still its `done`; the entries read on both
+/// sides are compared, those missing from the broken listing are errors.
 fn dir_task(job: &Arc<Job>, node: &Arc<DirNode>, dir_a: &Path, dir_b: &Path, rules_a: &Rules, rules_b: &Rules) -> bool {
     #[cfg(test)]
     test_panic(&node.rel);
@@ -418,7 +418,11 @@ fn pair_task(
     let (pa, pb) = (dir_a.join(&pair.name), dir_b.join(&pair.name));
     match (&pair.a, &pair.b) {
         (EntrySide::Unreadable(message), other) | (other, EntrySide::Unreadable(message)) => {
-            let mut item = Item::entry(&rel, kind_of(other), status::ERROR, side_of(&pair.a), side_of(&pair.b));
+            // Elisp takes an error of kind "dir" for a directory present on
+            // both sides, which it may expand and act on once anything below
+            // it is known; this one is known on one side only.
+            let kind = kind_of(other).filter(|kind| *kind != Kind::Dir);
+            let mut item = Item::entry(&rel, kind, status::ERROR, side_of(&pair.a), side_of(&pair.b));
             item.message = Some(message.clone());
             job.emit(item);
         }
@@ -558,39 +562,35 @@ fn begin(job: &Arc<Job>, rel: &Path) {
 }
 
 /// List the parent `top` of the single entry `rel` (named `name`) and
-/// decide the entry. A side whose path to the parent passes through
-/// anything but real directories (a symbolic link, a file, a missing
-/// component) is not read: the entry is absent there.
+/// decide the entry. Where the path to the parent passes through a symbolic
+/// link, a file or a missing component, nothing is read and the entry is
+/// absent; where the root or the parent cannot be examined or read, it is
+/// an `error`, as in a comparison of the whole parent.
 fn begin_entry(job: &Arc<Job>, top: &Arc<DirNode>, rel: &Path, name: &OsStr) -> bool {
     let opts = job.settings.walk;
     let roots = &job.roots;
-    let (ra, real_a) = walk::rules_along(&roots.a, &top.rel, &opts);
-    let (rb, real_b) = walk::rules_along(&roots.b, &top.rel, &opts);
+    let (ra, parent_a) = walk::rules_along(&roots.a, &top.rel, &opts);
+    let (rb, parent_b) = walk::rules_along(&roots.b, &top.rel, &opts);
     if job.cancelled() {
         return false;
     }
     let (pa, pb) = (Job::abs(&roots.a, &top.rel), Job::abs(&roots.b, &top.rel));
-    let level = walk::list_level_in(&pa, &pb, real_a, real_b, &ra, &rb, &opts);
+    let level = walk::list_level_in(&pa, &pb, parent_a, parent_b, &ra, &rb, &opts);
     if job.cancelled() {
         return false;
     }
-    let pair = level.pairs.iter().find(|p| p.name == name);
-    let absent = |side: fn(&Pair) -> &EntrySide| pair.is_none_or(|p| matches!(side(p), EntrySide::Absent));
-    // A real parent that cannot be read, or whose failing entries may
-    // include this one, makes the entry unknown on that side.
-    let unreadable = level
-        .error_a
-        .or(level.error_b)
-        .or(level.partial_a.filter(|_| absent(|p| &p.a)))
-        .or(level.partial_b.filter(|_| absent(|p| &p.b)));
-    if let Some(message) = unreadable {
+    if let Some(pair) = level.pairs.iter().find(|p| p.name == name) {
+        pair_task(job, top, &pa, &pb, &ra, &rb, pair);
+        return true;
+    }
+    // Listed on neither side; gone only if both listings are complete.
+    let unknown = level.error_a.or(level.partial_a).map(|e| walk::unknown_in("A", &e));
+    let unknown = unknown.or_else(|| level.error_b.or(level.partial_b).map(|e| walk::unknown_in("B", &e)));
+    if let Some(message) = unknown {
         job.examined.fetch_add(1, Ordering::Relaxed);
-        let kind = pair.and_then(|p| kind_of(&p.a).or(kind_of(&p.b)));
-        let mut item = Item::entry(rel, kind, status::ERROR, None, None);
+        let mut item = Item::entry(rel, None, status::ERROR, None, None);
         item.message = Some(message);
         job.emit(item);
-    } else if let Some(pair) = pair {
-        pair_task(job, top, &pa, &pb, &ra, &rb, pair);
     }
     true
 }
