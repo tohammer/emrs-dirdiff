@@ -271,29 +271,29 @@ comparison showed:
   says so.
 
 Each action asks once for the whole set. The question lists the
-operations (ten, then "and N more"), names the direction or the side, and
-says separately how many existing files will be overwritten and how many
-entries replaced, for example `Copy 4 entries A → B: 2 files overwritten,
-1 directory replaced (deleted)`. For a directory that is deleted or
-replaced, it counts the files on disk and names those the comparison did
-not show, for example `build (A; 3 files in it not in the comparison)`:
-ignored and hidden files, those in `.git`, files added since, and
-everything in the directory of a kind difference. It is `yes-or-no-p` whenever
-anything is overwritten, replaced or deleted, else `y-or-n-p`.
+operations (ten, then "and N more"), names the direction or the side,
+and says separately how many existing files will be overwritten and how
+many entries replaced, for example `Copy 4 entries A → B: 2 files
+overwritten, 1 directory replaced (deleted)`. For a directory that is
+deleted or replaced, it counts the files on disk and names those the
+comparison did not show, for example `build (A; 3 files in it not in the
+comparison)`: ignored and hidden files, those in `.git`, files added
+since, and everything in the directory of a kind difference. It is
+`yes-or-no-p` whenever anything is overwritten, replaced or deleted,
+else `y-or-n-p`.
 
 Before each operation the entry is checked on disk against the
-comparison: the same kind on each side involved and, for files, links and
-kind differences, the same size and modification time (to the second). What
-is deleted must also be as it was when the question was asked, with
-everything in it. Every directory between the
-root and the entry must be a real directory, not a symbolic link, so an
-operation never reaches outside the roots. The roots must still be the
-directories that were compared, not what is left after a disk was
-unmounted. Before an entry present on one side is deleted, the other side
-must be there without it. An entry that fails is skipped
-and reported with the reason; `g` brings the view up to
-date. Relative paths are appended to the roots as they are, so an entry
-named `~` is not the home directory.
+comparison: the same kind on each side involved and, for files, links
+and kind differences, the same size and modification time (to the
+second). What is deleted must also be as it was when the question was
+asked, with everything in it. Every directory between the root and the
+entry must be a real directory, not a symbolic link, so an operation
+never reaches outside the roots. The roots must still be the directories
+that were compared, not what is left after a disk was unmounted. Before
+an entry present on one side is deleted, the other side must be there
+without it. An entry that fails is skipped and reported with the reason;
+`g` brings the view up to date. Relative paths are appended to the roots
+as they are, so an entry named `~` is not the home directory.
 
 - Copy and delete run in Emacs and block it until they finish, which
   takes a while for large directories.
@@ -313,10 +313,10 @@ behind it (`C-g` keeps its usual meaning). The header then reads
 compared to the end, the header says "Incomplete", also when a later
 comparison of one entry finishes; `g` compares everything. A stopped or
 failed comparison of a single path keeps the results it was to replace.
-Killing the buffer, or
-changing its major mode, stops its comparison too. `g` compares everything
-again; after an error such as a failed module load it also starts a new
-instance. `c`, `t`, `W` and `i` change a setting and compare again.
+Killing the buffer, or changing its major mode, stops its comparison
+too. `g` compares everything again; after an error such as a failed
+module load it also starts a new instance. `c`, `t`, `W` and `i` change
+a setting and compare again.
 
 ## Options
 
