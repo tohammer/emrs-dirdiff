@@ -204,7 +204,10 @@ roots, the counts per status (`12 changed · 3 only in A · 5 only in B · 847
 same (hidden)`) and, while running, the differences found so far, the
 elapsed time and a stop hint (the module sends no total and no running
 count of files, so there is no percentage). The mode line shows the comparison method, whether ignore files
-apply, and the time taken.
+apply, and the time taken. While any path has not been compared to the end
+(a stopped or failed comparison, rescans dropped by a stop), the header
+says "Incomplete" instead of claiming a complete result, also after a later
+rescan of another path has finished.
 
 The result model is a hash table from relative path to entry, filled from
 the stream batches. A directory's status is computed from its descendants:

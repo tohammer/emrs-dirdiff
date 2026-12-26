@@ -50,6 +50,13 @@ a comparison of everything sets the summary and the elapsed time; a
 subtree rescan keeps those of the last full comparison, and the header
 says "Comparing PATH…" while it runs.
 
+`--incomplete` holds the paths whose comparison has not finished, `""` for
+all. `emrs-dirdiff--compare` and `emrs-dirdiff--rescan-paths` add a path,
+only an end `done` of it or of a directory above it takes it out, so a
+stop, a failure and a dropped queue leave it there. The state `done`
+belongs to the last stream alone: while a path remains, the header and the
+mode line say "incomplete" and no marks are pruned.
+
 `rescan` with a prefix argument is refused while a stream runs, since it
 would cancel that comparison part way (ADR 0003); plain `g` cancels and
 starts over.
@@ -78,7 +85,9 @@ A subtree rescan rebuilds `--children` and `--counts` from the remaining
 items, keeps the rescanned path among its parent's children only when it
 is a directory present on both sides, and adjusts the ancestors' `done`
 counts by the difference of the subtree's new and old `:same`
-(`--rescan`). When it ends, `emrs-dirdiff--rescan-ended` removes a path
+(`--rescan`). The results it replaces wait in `--replaced`;
+`emrs-dirdiff--model-restore` puts them back when it is stopped or fails.
+When it ends `done`, `emrs-dirdiff--rescan-ended` removes a path
 that came back with nothing from its parent's children, clears `--rescan`
 and forgets the parent's cached `:same` reply. A rescan of a single file
 does not adjust the ancestors' `done` counts; see the

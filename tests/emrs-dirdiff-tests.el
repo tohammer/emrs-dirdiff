@@ -1956,6 +1956,75 @@ behind; the parent's identical entries are fetched afresh after it."
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-directory root t))))
 
+(ert-deftest emrs-dirdiff-test-rescan-after-stop-stays-incomplete ()
+  "After a stopped comparison a finished rescan of one entry does not make
+the header claim a complete result; only `g' does."
+  (let* ((root (make-temp-file "emrs-dirdiff-inc" t))
+         (dirs (emrs-dirdiff-test--fixture root))
+         (buffer (emrs-dirdiff--open (car dirs) (cdr dirs))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (emrs-dirdiff-stop)
+          (should (eq emrs-dirdiff--state 'stopped))
+          (puthash "only-a.txt" t emrs-dirdiff--marks)
+          (emrs-dirdiff--rescan-paths '("same.txt"))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (equal (emrs-dirdiff-test--header buffer)
+                         "Incomplete · 0 differences so far   g to compare again"))
+          (should (string-suffix-p " · incomplete" mode-line-process))
+          ;; What was not reached is not gone.
+          (should (gethash "only-a.txt" emrs-dirdiff--marks))
+          (emrs-dirdiff--rescan-paths '("changed.txt"))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (equal (emrs-dirdiff-test--header buffer)
+                         "Incomplete · 1 difference so far · 1 changed   g to compare again"))
+          (emrs-dirdiff-rescan)
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (equal (emrs-dirdiff-test--header buffer)
+                         "2 changed · 1 only in A · 1 only in B · 1 kind differs · 3 same (hidden)"))
+          (should-not (string-match-p "incomplete" mode-line-process)))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-directory root t))))
+
+(ert-deftest emrs-dirdiff-test-stopped-rescan-keeps-results ()
+  "A stopped or failed rescan keeps the results it was to replace."
+  (emrs-dirdiff-test--with-fixture (_root _a b buffer)
+    (emrs-dirdiff-test--put b "deep/er/n.txt" "1\n")
+    (with-current-buffer buffer
+      (cl-flet ((check-kept ()
+                  (should (equal (emrs-dirdiff-test--body buffer) emrs-dirdiff-test--tree))
+                  (should (eql (gethash "" emrs-dirdiff--done) 3))
+                  (should (eql (gethash "deep" emrs-dirdiff--done) 1))
+                  (should (eql (gethash "deep/er" emrs-dirdiff--done) 1))
+                  (should-not emrs-dirdiff--rescan)))
+        ;; Stopped before anything arrived; the queue behind it is dropped.
+        (emrs-dirdiff--rescan-paths '("deep" "only-a.txt"))
+        (emrs-dirdiff-stop)
+        (should (eq emrs-dirdiff--state 'stopped))
+        (check-kept)
+        ;; Failed after its results arrived, so they are taken back.
+        (emrs-dirdiff-test--goto "deep")
+        (emrs-dirdiff-rescan '(4))
+        (dolist (item '((:path "deep/er" :kind "dir" :status "done" :same 2)
+                        (:path "deep/new" :kind "file" :status "only-a" :a (:size 1 :mtime 1.0))
+                        (:path "deep" :kind "dir" :status "done" :same 2)))
+          (emrs-dirdiff--model-add item))
+        (should (eql (gethash "" emrs-dirdiff--done) 4))
+        (emrs-dirdiff--cancel-stream)
+        (emrs-dirdiff--on-end 'failed '(:message "boom"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'failed))
+        (check-kept)
+        ;; Another rescan that finishes does not hide that.
+        (emrs-dirdiff--rescan-paths '("changed.txt"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (string-prefix-p "Incomplete (deep, only-a.txt) · 5 differences so far · "
+                                 (emrs-dirdiff-test--header buffer)))
+        ;; Both paths compared to the end: complete again.
+        (emrs-dirdiff--rescan-paths '("deep" "only-a.txt"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--header buffer)
+                       "1 changed · 1 only in A · 1 only in B · 1 kind differs · 4 same (hidden)"))))))
+
 (ert-deftest emrs-dirdiff-test-hidden-buffer-not-redrawn ()
   "A buffer no window shows is not redrawn; showing it redraws it."
   (let* ((root (make-temp-file "emrs-dirdiff-hide" t))

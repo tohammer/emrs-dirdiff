@@ -220,6 +220,17 @@ A subtree rescan keeps it.")
 the `done' item of PATH had before.  The ancestors' counts are adjusted
 by the difference when the new one arrives.")
 
+(defvar-local emrs-dirdiff--replaced nil
+  "During a subtree rescan, the results it replaces, else nil.
+A list (PATH ITEMS DONE SAME) of the rescanned path and alists of the
+entries it had in the tables of these names; DONE has the ancestors of
+PATH too.  A rescan that does not finish puts them back.")
+
+(defvar-local emrs-dirdiff--incomplete nil
+  "Relative paths whose last comparison has not finished, \"\" for all.
+A path is added when its comparison is queued or starts, and taken out
+when a comparison of it or of a directory above it ends `done'.")
+
 (defvar-local emrs-dirdiff--same nil
   "Hash table: directory path -> (pending) or (done . ITEMS) from `:same'.
 The cons cell of a pending request is unique, so a stale reply is dropped.")
@@ -316,7 +327,8 @@ top-level entry named ~ into the home directory."
         emrs-dirdiff--counts (make-hash-table :test 'equal)
         emrs-dirdiff--same (make-hash-table :test 'equal)
         emrs-dirdiff--summary nil
-        emrs-dirdiff--rescan nil))
+        emrs-dirdiff--rescan nil
+        emrs-dirdiff--replaced nil))
 
 (defun emrs-dirdiff--index (path)
   "Record PATH and its ancestors in `emrs-dirdiff--children'."
@@ -379,50 +391,103 @@ top-level entry named ~ into the home directory."
       (equal path dir)
       (string-prefix-p (concat dir "/") path)))
 
+(defun emrs-dirdiff--take-out (table dir)
+  "Remove the entries at and below DIR from TABLE; return them as an alist."
+  (let (gone)
+    (maphash (lambda (path value)
+               (when (emrs-dirdiff--at-or-below-p path dir)
+                 (push (cons path value) gone)))
+             table)
+    (dolist (entry gone) (remhash (car entry) table))
+    gone))
+
+(defun emrs-dirdiff--rebuild-index ()
+  "Fill the children and counts from the items and finished directories."
+  (setq emrs-dirdiff--children (make-hash-table :test 'equal)
+        emrs-dirdiff--counts (make-hash-table :test 'equal))
+  (maphash (lambda (path item)
+             (emrs-dirdiff--count item 1)
+             (emrs-dirdiff--index path))
+           emrs-dirdiff--items)
+  (maphash (lambda (path _same) (emrs-dirdiff--index path)) emrs-dirdiff--done))
+
 (defun emrs-dirdiff--model-drop (dir)
-  "Forget the results at and below DIR before it is compared again."
+  "Take out the results at and below DIR before it is compared again.
+They are kept in `emrs-dirdiff--replaced' until the rescan has ended."
   (let ((old-same (gethash dir emrs-dirdiff--done 0))
         (both-sides (emrs-dirdiff--expandable-p dir))
-        (items emrs-dirdiff--items)
-        (done emrs-dirdiff--done)
-        (same emrs-dirdiff--same))
-    (dolist (table (list items done same))
-      (let (gone)
-        (maphash (lambda (path _v)
-                   (when (emrs-dirdiff--at-or-below-p path dir) (push path gone)))
-                 table)
-        (dolist (path gone) (remhash path table))))
-    (setq emrs-dirdiff--children (make-hash-table :test 'equal)
-          emrs-dirdiff--counts (make-hash-table :test 'equal)
+        (above nil)
+        (path dir))
+    ;; The `done' item of DIR changes the counts of its ancestors.
+    (while (not (equal path ""))
+      (setq path (emrs-dirdiff--parent path))
+      (when-let* ((same (gethash path emrs-dirdiff--done)))
+        (push (cons path same) above)))
+    (setq emrs-dirdiff--replaced
+          (list dir
+                (emrs-dirdiff--take-out emrs-dirdiff--items dir)
+                (nconc above (emrs-dirdiff--take-out emrs-dirdiff--done dir))
+                ;; A pending request is asked again.
+                (cl-remove 'pending (emrs-dirdiff--take-out emrs-dirdiff--same dir)
+                           :key #'cadr))
           emrs-dirdiff--rescan (cons dir old-same))
-    (maphash (lambda (_path item)
-               (emrs-dirdiff--count item 1)
-               (emrs-dirdiff--index (plist-get item :path)))
-             items)
-    (maphash (lambda (path _same) (emrs-dirdiff--index path)) done)
+    (emrs-dirdiff--rebuild-index)
     ;; A directory present on both sides stays listed (comparing…) while
     ;; it is compared again; any other path comes back with its item, if
     ;; it still differs.
     (when both-sides
       (emrs-dirdiff--index dir))))
 
+(defun emrs-dirdiff--model-restore ()
+  "Put back the results that an unfinished rescan was to replace."
+  (pcase emrs-dirdiff--replaced
+    (`(,path . ,saved)
+     (cl-mapc (lambda (table entries)
+                (emrs-dirdiff--take-out table path)
+                (pcase-dolist (`(,key . ,value) entries)
+                  (puthash key value table)))
+              (list emrs-dirdiff--items emrs-dirdiff--done emrs-dirdiff--same)
+              saved)
+     (emrs-dirdiff--rebuild-index)))
+  (setq emrs-dirdiff--replaced nil
+        emrs-dirdiff--rescan nil))
+
+(defun emrs-dirdiff--set-incomplete (path)
+  "Record that PATH waits for a comparison that finishes."
+  (unless (cl-some (lambda (dir) (emrs-dirdiff--at-or-below-p path dir))
+                   emrs-dirdiff--incomplete)
+    (emrs-dirdiff--set-complete path)
+    (setq emrs-dirdiff--incomplete
+          (sort (cons path emrs-dirdiff--incomplete) #'string<))))
+
+(defun emrs-dirdiff--set-complete (path)
+  "Record that everything at and below PATH has been compared."
+  (setq emrs-dirdiff--incomplete
+        (cl-remove-if (lambda (p) (emrs-dirdiff--at-or-below-p p path))
+                      emrs-dirdiff--incomplete)))
+
 (defun emrs-dirdiff--rescan-ended (path ok)
   "Tidy the model after the rescan of PATH ended; OK when it finished.
+The results of one that did not finish are dropped for the old ones.
 A path that came back with no item, no `done' item and nothing below it
 is gone from the comparison: it leaves its parent's children.  A
 directory that did not come back takes its identical files from the
 counts of its ancestors.  The parent's cached identical entries may
 have been fetched during the rescan and are forgotten."
-  (unless (or (gethash path emrs-dirdiff--items)
+  (unless ok
+    (emrs-dirdiff--model-restore))
+  (unless (or (not ok)
+              (gethash path emrs-dirdiff--items)
               (gethash path emrs-dirdiff--done)
               (gethash path emrs-dirdiff--children))
-    (when (and ok emrs-dirdiff--rescan (equal (car emrs-dirdiff--rescan) path))
+    (when (and emrs-dirdiff--rescan (equal (car emrs-dirdiff--rescan) path))
       ;; Adjusts the ancestors by the difference to the old count.
       (emrs-dirdiff--add-done path 0)
       (remhash path emrs-dirdiff--done))
     (when-let* ((set (gethash (emrs-dirdiff--parent path) emrs-dirdiff--children)))
       (remhash path set)))
-  (setq emrs-dirdiff--rescan nil)
+  (setq emrs-dirdiff--rescan nil
+        emrs-dirdiff--replaced nil)
   (remhash (emrs-dirdiff--parent path) emrs-dirdiff--same))
 
 (defun emrs-dirdiff--counts-of (path)
@@ -953,17 +1018,29 @@ Applies the filters.  The rows of `same' exist only when it is unfolded."
       (concat (propertize (format "Error: the roots cannot be compared: %s" root-error)
                           'face 'emrs-dirdiff-error)
               (propertize "   g to compare again" 'face 'emrs-dirdiff-dim)))
-     ((eq emrs-dirdiff--state 'stopped)
-      (concat (if subtree
-                  (format "Stopped comparing %s" subtree)
-                (format "Stopped after %.1f s" (emrs-dirdiff--elapsed)))
+     ((or (eq emrs-dirdiff--state 'stopped)
+          (and (eq emrs-dirdiff--state 'done) emrs-dirdiff--incomplete))
+      (concat (cond
+               ((eq emrs-dirdiff--state 'done)
+                (concat "Incomplete" (emrs-dirdiff--incomplete-paths-text)))
+               (subtree (format "Stopped comparing %s" subtree))
+               (t (format "Stopped after %.1f s" (emrs-dirdiff--elapsed))))
               (format " · %s so far" (emrs-dirdiff--plural total "difference"))
-              (if parts (concat " · " (mapconcat #'identity parts " · ")) "")))
+              (if parts (concat " · " (mapconcat #'identity parts " · ")) "")
+              (propertize "   g to compare again" 'face 'emrs-dirdiff-dim)))
      (t
       (concat (if (and (= total 0) (eq emrs-dirdiff--state 'done))
                   (concat "No differences" (if same-part " · " ""))
                 "")
               counts-text)))))
+
+(defun emrs-dirdiff--incomplete-paths-text ()
+  "Return the paths still to be compared as \" (PATH, …)\", \"\" for all."
+  (let ((paths emrs-dirdiff--incomplete))
+    (cond
+     ((member "" paths) "")
+     ((> (length paths) 3) (format " (%d paths)" (length paths)))
+     (t (format " (%s)" (mapconcat #'identity paths ", "))))))
 
 (defun emrs-dirdiff--filter-text ()
   "Return the header text naming the active filters, or an empty string."
@@ -999,6 +1076,8 @@ Applies the filters.  The rows of `same' exist only when it is unfolded."
           (if emrs-dirdiff--whitespace " · whitespace ignored" "")
           (cond
            ((eq emrs-dirdiff--state 'running) " · running")
+           ((and (eq emrs-dirdiff--state 'done) emrs-dirdiff--incomplete)
+            " · incomplete")
            ((and (eq emrs-dirdiff--state 'done) emrs-dirdiff--summary)
             (format " · %d files in %.1f s"
                     (plist-get emrs-dirdiff--summary :files)
@@ -1184,7 +1263,8 @@ On failure, record the message in `emrs-dirdiff--instance-error'."
     (when (equal path "")
       (setq emrs-dirdiff--ended (float-time)))
     (pcase status
-      ('done (setq emrs-dirdiff--state 'done))
+      ('done (setq emrs-dirdiff--state 'done)
+             (emrs-dirdiff--set-complete path))
       ('cancelled (setq emrs-dirdiff--state 'stopped))
       (_ (if (equal (plist-get err :message) "cancelled")
              (setq emrs-dirdiff--state 'stopped)
@@ -1196,7 +1276,9 @@ On failure, record the message in `emrs-dirdiff--instance-error'."
     ;; A stopped comparison stops the rescans waiting behind it too.
     (when (eq emrs-dirdiff--state 'stopped)
       (setq emrs-dirdiff--rescan-queue nil))
-    (when (and (eq emrs-dirdiff--state 'done) (null emrs-dirdiff--rescan-queue))
+    (when (and (eq emrs-dirdiff--state 'done)
+               (null emrs-dirdiff--rescan-queue)
+               (null emrs-dirdiff--incomplete))
       (emrs-dirdiff--prune-marks))
     (cond
      ;; Rescans queued by an action run one after the other; the next one
@@ -1217,7 +1299,10 @@ starts the instance first if it is not running."
     (if (equal path "")
         (progn (setq emrs-dirdiff--rescan-queue nil)
                (emrs-dirdiff--model-clear))
+      ;; Only does something if a rescan was cancelled just now.
+      (emrs-dirdiff--model-restore)
       (emrs-dirdiff--model-drop path))
+    (emrs-dirdiff--set-incomplete path)
     (emrs-dirdiff--ensure-instance)
     (setq emrs-dirdiff--state nil
           emrs-dirdiff--error nil
@@ -1255,6 +1340,8 @@ starts the instance first if it is not running."
         (emrs-error
          (setq emrs-dirdiff--state 'failed
                emrs-dirdiff--error (nth 2 err)))))
+    (unless emrs-dirdiff--stream
+      (emrs-dirdiff--model-restore))
     (emrs-dirdiff--redraw)))
 
 (defun emrs-dirdiff--kill ()
@@ -1896,6 +1983,7 @@ Call it with `inhibit-quit' set."
 (defun emrs-dirdiff--rescan-paths (paths)
   "Compare PATHS again, one after the other, once no stream is running."
   (dolist (path paths)
+    (emrs-dirdiff--set-incomplete path)
     (remhash (emrs-dirdiff--parent path) emrs-dirdiff--same)
     (unless (or (member path emrs-dirdiff--rescan-queue)
                 (cl-some (lambda (q) (emrs-dirdiff--at-or-below-p path q))

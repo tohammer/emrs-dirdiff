@@ -297,7 +297,11 @@ named `~` is not the home directory.
 
 `C-c C-k` stops the running comparison and drops the rescans waiting
 behind it (`C-g` keeps its usual meaning). The header then reads
-"Stopped after …" with what was found so far. Killing the buffer, or
+"Stopped after …" with what was found so far. Until every part has been
+compared to the end, the header says "Incomplete", also when a later
+comparison of one entry finishes; `g` compares everything. A stopped or
+failed comparison of a single path keeps the results it was to replace.
+Killing the buffer, or
 changing its major mode, stops its comparison too. `g` compares everything
 again; after an error such as a failed module load it also starts a new
 instance. `c`, `t`, `W` and `i` change a setting and compare again.
