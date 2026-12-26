@@ -269,7 +269,7 @@ and `I` for ignored files, where `i` alone toggles the ignore files.
 ### Actions
 
 Copying and deleting run in Elisp with Emacs's file functions
-(`copy-file`, `copy-directory`, `delete-file`, `delete-directory`), so
+(`copy-file`, `delete-file`, `delete-directory`), so
 `delete-by-moving-to-trash` applies and nothing needs a second
 implementation. A copy of a large directory blocks Emacs while it runs;
 moving copies into the module is out of scope for version 1.
@@ -285,8 +285,9 @@ An action works only on what the comparison showed (ADR 0002):
   only on the source side, kind clashes), never the directory as a whole.
   Ignored, hidden and identical files are not touched.
 - A one-sided entry is copied whole to the other side
-  (into a path that does not exist yet). Symbolic links are copied as
-  links, never followed.
+  (into a path that does not exist yet), with modes and times. Symbolic
+  links are copied as links, never followed. Special files in it are left
+  out and reported.
 - A kind clash at the target is replaced: the source is copied, then the
   target deleted (to the trash when `delete-by-moving-to-trash` is set).
 - Every copy is made under a temporary name beside the target and renamed

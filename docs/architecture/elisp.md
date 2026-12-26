@@ -183,6 +183,8 @@ only when all its operations were done.
 `emrs-dirdiff--op-copy` makes every copy under a name from
 `emrs-dirdiff--temporary-name` in the target's directory, checks the
 operation again and renames the copy into place (ADR 0005).
+`emrs-dirdiff--copy-directory` copies entry by entry: `copy-directory` stops
+at a special file and takes the modes of new files from the umask.
 `emrs-dirdiff--perform` binds `inhibit-quit`; only the copying and deletions
 of their own bind it back to nil, so a quit cannot split the last step from
 its count. `emrs-dirdiff--put-in-place` swaps the entries of a `replace`.

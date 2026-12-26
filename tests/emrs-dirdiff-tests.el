@@ -2041,6 +2041,45 @@ next point where it looks for one.  Return `quit' when BODY was quit."
       (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
       (should-not (emrs-dirdiff-test--names b)))))
 
+(ert-deftest emrs-dirdiff-test-copy-directory-skips-special-files ()
+  "A FIFO in a one-sided directory is left out and named; the rest is
+copied with its modes, times and links."
+  (skip-unless (executable-find "mkfifo"))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "new/run" "#!/bin/sh\n")
+        (emrs-dirdiff-test--put a "new/sub/shared" "s")
+        (emrs-dirdiff-test--put a "new/zz" "z")
+        (make-symbolic-link "../nowhere" (concat a "/new/link"))
+        (should (zerop (call-process "mkfifo" nil nil nil (concat a "/new/sub/pipe"))))
+        (set-file-modes (concat a "/new/run") #o775)
+        (set-file-modes (concat a "/new/sub/shared") #o666)
+        (dolist (name '("run" "sub/shared" "zz" "sub"))
+          (set-file-times (concat a "/new/" name) '(1600000000 0)))
+        (set-file-modes (concat a "/new/sub") #o2775))
+    (with-current-buffer buffer
+      (emrs-dirdiff-test--goto "new")
+      (emrs-dirdiff-test--answering t nil
+        ;; The modes must not depend on the umask.
+        (with-file-modes #o700
+          (emrs-dirdiff-copy-a-to-b))
+        (should-not emrs-dirdiff-test--warnings)
+        (should (equal emrs-dirdiff-test--messages
+                       '("Copy A → B: 1 of 1 done; left out, new/sub/pipe (a special file)"))))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (should (equal (emrs-dirdiff-test--names b) '("new")))
+      (should (equal (emrs-dirdiff-test--names (concat b "/new")) '("link" "run" "sub" "zz")))
+      (should (equal (emrs-dirdiff-test--names (concat b "/new/sub")) '("shared")))
+      (should (equal (file-symlink-p (concat b "/new/link")) "../nowhere"))
+      (dolist (name '("run" "sub" "sub/shared" "zz"))
+        (let ((from (file-attributes (concat a "/new/" name)))
+              (to (file-attributes (concat b "/new/" name))))
+          (should (equal (file-attribute-modes to) (file-attribute-modes from)))
+          (should (time-equal-p (file-attribute-modification-time to)
+                                (file-attribute-modification-time from)))))
+      ;; What was left out shows as the only difference.
+      (should (equal (hash-table-keys emrs-dirdiff--items) '("new/sub/pipe"))))))
+
 (ert-deftest emrs-dirdiff-test-overwrite-leaves-hard-links ()
   "Overwriting a file does not change other hard links to the old one."
   (emrs-dirdiff-test--with-trees (root a b buffer)

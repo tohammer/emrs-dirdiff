@@ -2052,16 +2052,38 @@ cannot be deleted whole for lack of permissions is left as it is."
                       :error))))
 
 (defun emrs-dirdiff--copy-new (src dst)
-  "Copy SRC to DST, which does not exist; a link as a link, times kept."
+  "Copy SRC to DST, which does not exist; a link as a link.
+Modes and times are kept.  Return the special files in the directory SRC
+that were left out, by their names relative to it."
   (pcase (car (emrs-dirdiff--disk src))
-    ("dir" (copy-directory src dst t nil nil))
-    ("file" (copy-file src dst nil t nil t))
-    ("link" (make-symbolic-link (file-symlink-p src) dst nil))
+    ("dir" (emrs-dirdiff--copy-directory src dst))
+    ("file" (copy-file src dst nil t nil t) nil)
+    ("link" (make-symbolic-link (file-symlink-p src) dst nil) nil)
     (_ (error "Cannot copy %s" src))))
+
+(defun emrs-dirdiff--copy-directory (src dst)
+  "Copy the directory SRC to DST, entry by entry; return what was left out.
+Unlike `copy-directory' it leaves out special files, which cannot be
+copied, and keeps the mode bits of files."
+  (let ((attrs (file-attributes src))
+        left-out)
+    ;; Private until its modes are set, which may forbid writing.
+    (with-file-modes #o700 (make-directory dst))
+    (dolist (file (emrs-dirdiff--dir-files src))
+      (let* ((name (file-name-nondirectory file))
+             (target (concat (file-name-as-directory dst) name)))
+        (if (equal (car (emrs-dirdiff--disk file)) "other")
+            (push name left-out)
+          (dolist (sub (emrs-dirdiff--copy-new file target))
+            (push (concat name "/" sub) left-out)))))
+    (set-file-modes dst (file-modes src 'nofollow) 'nofollow)
+    (set-file-times dst (file-attribute-modification-time attrs) 'nofollow)
+    (nreverse left-out)))
 
 (defun emrs-dirdiff--copy-over (src old dst)
   "Copy the file SRC to DST, a new file that is to replace the file OLD.
-DST gets the owner and group of OLD where the system allows it."
+DST gets the owner and group of OLD where the system allows it.  Return
+nil: nothing is left out."
   ;; Renaming over a write-protected file would work; refuse it, as
   ;; writing into it would.
   (unless (file-writable-p old)
@@ -2076,7 +2098,8 @@ DST gets the owner and group of OLD where the system allows it."
       (delete-file dst)
       (copy-file old dst nil nil t nil)
       (set-file-modes dst #o600)
-      (copy-file src dst t t nil t))))
+      (copy-file src dst t t nil t)))
+  nil)
 
 (defun emrs-dirdiff--put-in-place (new dst)
   "Replace DST, of another kind, by the finished copy NEW beside it.
@@ -2101,11 +2124,13 @@ DST goes to the trash when `delete-by-moving-to-trash' is set."
 (defun emrs-dirdiff--op-copy (op)
   "Run OP, a copy: make the copy beside the target, then put it in place.
 Call it with `inhibit-quit' set.  A quit stops the copying but not the
-last step, so the target is either as it was or complete."
+last step, so the target is either as it was or complete.  Return the
+special files left out, as `emrs-dirdiff--copy-new' does."
   (let* ((path (plist-get op :path))
          (src (emrs-dirdiff--file path (plist-get op :from)))
          (dst (emrs-dirdiff--file path (plist-get op :to)))
-         (new (emrs-dirdiff--temporary-name dst)))
+         (new (emrs-dirdiff--temporary-name dst))
+         left-out)
     (unwind-protect
         (progn
           (let ((inhibit-quit nil))
@@ -2116,24 +2141,27 @@ last step, so the target is either as it was or complete."
                (when (and (not delete-by-moving-to-trash)
                           (emrs-dirdiff--directory-p dst))
                  (emrs-dirdiff--check-deletable dst))
-               (emrs-dirdiff--copy-new src new))
-              (_ (emrs-dirdiff--copy-new src new))))
+               (setq left-out (emrs-dirdiff--copy-new src new)))
+              (_ (setq left-out (emrs-dirdiff--copy-new src new)))))
           ;; Other programs may have changed either side meanwhile.
           (when-let* ((problem (emrs-dirdiff--op-problem op)))
             (error "Not finished: %s" problem))
           (pcase (plist-get op :op)
             ('new (rename-file new dst))
             ((or 'overwrite 'relink) (rename-file new dst t))
-            ('replace (emrs-dirdiff--put-in-place new dst))))
+            ('replace (emrs-dirdiff--put-in-place new dst)))
+          left-out)
       (emrs-dirdiff--discard new))))
 
 (defun emrs-dirdiff--op-run (op)
   "Run the operation OP (see the commentary of this section).
-Call it with `inhibit-quit' set."
+Call it with `inhibit-quit' set.  Return the special files that a copy
+left out, relative to the path of OP."
   (if (eq (plist-get op :op) 'delete)
       (let ((inhibit-quit nil))
         (emrs-dirdiff--delete-file
-         (emrs-dirdiff--file (plist-get op :path) (plist-get op :side))))
+         (emrs-dirdiff--file (plist-get op :path) (plist-get op :side)))
+        nil)
     (emrs-dirdiff--op-copy op)))
 
 (defun emrs-dirdiff--rescan-paths (paths)
@@ -2167,6 +2195,7 @@ target is cleared when all its operations were done."
         (counts (make-hash-table :test 'equal)) ; target -> (OPS . DONE)
         (touched nil)
         (skipped nil)
+        (left-out nil)
         (failure nil)
         (finished nil))
     (dolist (op ops)
@@ -2186,7 +2215,10 @@ target is cleared when all its operations were done."
                       ;; A quit that arrives in the last step of a copy
                       ;; takes effect once the copy is counted.
                       (let ((inhibit-quit t))
-                        (emrs-dirdiff--op-run op)
+                        (dolist (name (emrs-dirdiff--op-run op))
+                          (push (cons (concat (plist-get op :path) "/" name)
+                                      "a special file")
+                                left-out))
                         (cl-incf done)
                         (cl-incf (cdr (gethash target counts))))
                     (error
@@ -2195,10 +2227,15 @@ target is cleared when all its operations were done."
           (setq finished t))
       (setq skipped (nreverse skipped))
       (let ((skipped-text
-             (if skipped
-                 (format "; skipped, %s; press g to compare again"
-                         (emrs-dirdiff--left-out-text skipped))
-               "")))
+             (concat
+              (if left-out
+                  (format "; left out, %s"
+                          (emrs-dirdiff--left-out-text (nreverse left-out)))
+                "")
+              (if skipped
+                  (format "; skipped, %s; press g to compare again"
+                          (emrs-dirdiff--left-out-text skipped))
+                ""))))
         (cond
          (failure
           (display-warning 'emrs-dirdiff

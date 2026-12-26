@@ -241,7 +241,8 @@ comparison showed:
   left out.
 - Copying a file overwrites the other side's file. An entry present on
   one side only is copied whole into the other side, keeping times and mode
-  bits; a symbolic link is copied as a link.
+  bits; a symbolic link is copied as a link. Special files (FIFOs, sockets,
+  devices) in a copied directory are left out, and the message names them.
 - A copy is made under a temporary name beside the target and renamed into
   place when it is complete. If it fails or is stopped, the target stays as
   it was. Other hard links to an overwritten file keep their contents. A
