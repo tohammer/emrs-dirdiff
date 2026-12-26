@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,7 +27,7 @@ pub struct Options {
 }
 
 /// The kind of a directory entry, symbolic links not followed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// A regular file.
     File,
@@ -40,7 +41,7 @@ pub enum Kind {
 
 /// The kind of a special file. Two special files are the same when their
 /// kinds are; different kinds compare as a kind difference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Special {
     Fifo,
     Socket,
@@ -449,33 +450,74 @@ pub fn count_files(dir: &Path, rules: &Rules, opts: &Options, cancelled: &dyn Fn
     count
 }
 
-/// The newest status change (ctime) of `dir` and everything below it, in
-/// microseconds since the epoch. Everything counts, also what a comparison
-/// skips (`.git`, ignored and hidden entries), so that Elisp can repeat it
-/// without the rules: whatever is added, removed, renamed or edited after
-/// this call makes it larger, even where the modification time is set back.
-/// Entries that cannot be read contribute nothing. None where the system
-/// has no such time, or once `cancelled` returns true.
-#[cfg(unix)]
-pub fn newest_change(dir: &Path, cancelled: &dyn Fn() -> bool) -> Option<i64> {
-    use std::os::unix::fs::MetadataExt;
-    let changed = |md: &fs::Metadata| md.ctime() * 1_000_000 + md.ctime_nsec() / 1000;
-    let mut newest = fs::symlink_metadata(dir).map(|md| changed(&md)).ok();
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        if cancelled() {
-            return None;
-        }
-        // Of the entry itself; a symbolic link is not followed.
-        let Ok(md) = entry.metadata() else { continue };
-        let time = if md.is_dir() { newest_change(&entry.path(), cancelled) } else { Some(changed(&md)) };
-        newest = newest.max(time);
-    }
-    newest
+/// A digest of what is in `dir` and below it: names, kinds, sizes,
+/// modification times and link targets. Everything counts, also what a
+/// comparison skips (`.git`, ignored and hidden entries). Permissions, link
+/// counts and the times of directories do not: they change without a change
+/// of the contents. An edit that keeps the size and sets the time back goes
+/// unnoticed. What cannot be read counts as such.
+///
+/// Only digests made by the same build are comparable. None once
+/// `cancelled` returns true.
+pub fn digest(dir: &Path, cancelled: &dyn Fn() -> bool) -> Option<String> {
+    let mut hasher = DefaultHasher::new();
+    digest_into(dir, &mut hasher, cancelled).then(|| format!("{:016x}", hasher.finish()))
 }
 
-#[cfg(not(unix))]
-pub fn newest_change(_: &Path, _: &dyn Fn() -> bool) -> Option<i64> {
-    None
+fn digest_into(dir: &Path, hasher: &mut DefaultHasher, cancelled: &dyn Fn() -> bool) -> bool {
+    let entries: io::Result<Vec<_>> =
+        fs::read_dir(dir).and_then(|entries| entries.map(|entry| entry.map(|e| e.file_name())).collect());
+    // The length and the tags keep different trees from giving the same input.
+    let Ok(mut names) = entries else {
+        "unreadable".hash(hasher);
+        return !cancelled();
+    };
+    names.sort();
+    names.len().hash(hasher);
+    for name in names {
+        if cancelled() {
+            return false;
+        }
+        name.hash(hasher);
+        let path = dir.join(&name);
+        match read_meta(&path) {
+            EntrySide::Present(meta) => {
+                meta.kind.hash(hasher);
+                if meta.kind == Kind::Dir {
+                    if !digest_into(&path, hasher, cancelled) {
+                        return false;
+                    }
+                } else {
+                    (meta.size, meta.mtime.to_bits(), meta.link_target).hash(hasher);
+                }
+            }
+            EntrySide::Unreadable(_) | EntrySide::Absent => "unreadable".hash(hasher),
+        }
+    }
+    true
+}
+
+/// The file at `rel` below `root`, where `rel` may have names that Elisp got
+/// with U+FFFD for bytes that are not UTF-8. None if several files fit.
+pub fn find_lossy(root: &Path, rel: &Path) -> Option<PathBuf> {
+    let mut path = root.to_path_buf();
+    for name in rel.iter() {
+        let exact = path.join(name);
+        if !name.to_string_lossy().contains(char::REPLACEMENT_CHARACTER) || fs::symlink_metadata(&exact).is_ok() {
+            path = exact;
+            continue;
+        }
+        let mut fitting = fs::read_dir(&path)
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy() == name.to_string_lossy());
+        let found = fitting.next()?.path();
+        if fitting.next().is_some() {
+            return None;
+        }
+        path = found;
+    }
+    Some(path)
 }
 
 #[cfg(test)]
@@ -743,36 +785,84 @@ mod tests {
     }
 
     #[test]
-    fn newest_change_sees_every_change() {
+    fn digest_tells_changes_of_contents_from_others() {
         let t = TempDir::new().unwrap();
         let d = t.path().join("d");
         for f in ["x", "sub/y", "sub/z", ".git/config", ".hidden"] {
             touch(&d, f, "old");
         }
-        let newest = || newest_change(&d, &|| false).unwrap();
-        let old_time = fs::metadata(d.join("x")).unwrap().modified().unwrap();
-        let steps: [(&str, &dyn Fn()); 6] = [
+        let digest = || digest(&d, &|| false).unwrap();
+        // Each step gives one file a time of its own: the clock of a file
+        // system ticks slowly.
+        let at = |f: &str, seconds: u64| {
+            let time = UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            fs::File::options().write(true).open(d.join(f)).unwrap().set_modified(time).unwrap();
+        };
+        let changes: [(&str, &dyn Fn()); 7] = [
+            ("edited, same size", &|| at("x", 1)),
+            ("edited, same time", &|| {
+                touch(&d, "x", "longer");
+                at("x", 1);
+            }),
             ("removed", &|| fs::remove_file(d.join("sub/z")).unwrap()),
             ("renamed", &|| fs::rename(d.join("sub/y"), d.join("sub/w")).unwrap()),
-            ("added", &|| touch(&d, "sub/new/deep", "")),
-            ("edited, time set back", &|| {
-                fs::write(d.join("x"), "new").unwrap();
-                fs::File::options().write(true).open(d.join("x")).unwrap().set_modified(old_time).unwrap();
-            }),
-            ("skipped by comparisons", &|| touch(&d, ".git/config", "new")),
-            ("hidden", &|| fs::remove_file(d.join(".hidden")).unwrap()),
+            ("moved up", &|| fs::rename(d.join("sub/w"), d.join("w")).unwrap()),
+            ("added", &|| fs::create_dir(d.join("sub/new")).unwrap()),
+            ("skipped by comparisons", &|| at(".git/config", 2)),
         ];
-        let mut before = newest();
-        for (what, step) in steps {
-            // File systems take the time from a clock that ticks slowly.
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            assert_eq!(newest(), before, "nothing changed before: {what}");
+        let mut before = digest();
+        for (what, step) in changes {
+            assert_eq!(digest(), before, "nothing changed before: {what}");
             step();
-            assert!(newest() > before, "{what}");
-            before = newest();
+            assert_ne!(digest(), before, "{what}");
+            before = digest();
         }
-        assert_eq!(newest_change(&d, &|| true), None);
-        assert_eq!(newest_change(&d.join("nowhere"), &|| false), None);
+
+        // The time of `sub` changes, and the link count of `x`.
+        touch(&d, "sub/lock", "");
+        fs::remove_file(d.join("sub/lock")).unwrap();
+        fs::hard_link(d.join("x"), t.path().join("other")).unwrap();
+        assert_eq!(digest(), before);
+        assert_eq!(super::digest(&d, &|| true), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn digest_sees_links_and_what_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = TempDir::new().unwrap();
+        let d = t.path().join("d");
+        touch(&d, "sub/x", "");
+        std::os::unix::fs::symlink("a", d.join("l")).unwrap();
+        let digest = || digest(&d, &|| false).unwrap();
+        let first = digest();
+        fs::remove_file(d.join("l")).unwrap();
+        std::os::unix::fs::symlink("b", d.join("l")).unwrap();
+        let second = digest();
+        assert_ne!(first, second);
+        for mode in [0o444, 0o000] {
+            fs::set_permissions(d.join("sub"), fs::Permissions::from_mode(mode)).unwrap();
+            if fs::symlink_metadata(d.join("sub/x")).is_err() {
+                assert_ne!(digest(), second);
+                assert_eq!(digest(), digest());
+            }
+        }
+        fs::set_permissions(d.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(digest(), second);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_lossy_finds_the_one_name_that_fits() {
+        use std::os::unix::ffi::OsStrExt;
+        let t = TempDir::new().unwrap();
+        let bad = t.path().join(OsStr::from_bytes(b"d\xe4"));
+        touch(&bad, "x", "");
+        assert_eq!(find_lossy(t.path(), Path::new("d\u{fffd}/x")), Some(bad.join("x")));
+        assert_eq!(find_lossy(t.path(), Path::new("e\u{fffd}")), None);
+        assert_eq!(find_lossy(t.path(), Path::new("plain/x")), Some(t.path().join("plain/x")));
+        fs::create_dir(t.path().join(OsStr::from_bytes(b"d\xf6"))).unwrap();
+        assert_eq!(find_lossy(t.path(), Path::new("d\u{fffd}/x")), None);
     }
 
     #[test]

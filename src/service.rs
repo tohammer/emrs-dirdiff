@@ -34,6 +34,13 @@ pub enum By {
     SizeTime,
 }
 
+/// One of the two roots: bare keywords `:a` and `:b`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum RootName {
+    A,
+    B,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -59,6 +66,8 @@ pub enum Request {
         #[serde(default)]
         below: bool,
     },
+    /// `(:digest :side a|b :paths (P...))`.
+    Digest { side: RootName, paths: Vec<String> },
     /// `(:cancel)`.
     Cancel,
 }
@@ -142,6 +151,22 @@ impl Service for DirdiffService {
                 }
                 Err(error) => reply.err(error),
             },
+            Request::Digest { side, paths } => {
+                let rels: Vec<PathBuf> = match paths.iter().map(|path| session::parse_rel(path)).collect() {
+                    Ok(rels) => rels,
+                    Err(error) => return reply.err(error),
+                };
+                let roots = self.roots.clone();
+                // On another thread: it can take as long as a comparison.
+                ctx.spawn(move |stop| {
+                    let root = if side == RootName::A { &roots.a } else { &roots.b };
+                    let token = reply.token();
+                    let cancelled = || token.is_cancelled() || stop.is_cancelled();
+                    let digest = |rel: PathBuf| walk::digest(&walk::find_lossy(root, &rel)?, &cancelled);
+                    let digests: Vec<Option<String>> = rels.into_iter().map(digest).collect();
+                    reply.ok(digests);
+                });
+            }
             Request::Cancel => {
                 self.stop_running();
                 reply.ok(());
@@ -449,8 +474,17 @@ mod tests {
         let (items, _) = split(host.call_stream::<Item>(compare("onlyb_dir")).unwrap());
         assert_eq!(items.len(), 1);
         assert_eq!((status(&items, "onlyb_dir"), items["onlyb_dir"].files), ("only-b", Some(3)));
-        assert_eq!(items["onlyb_dir"].changed, walk::newest_change(&t.b.join("onlyb_dir"), &|| false));
-        assert!(items["onlyb_dir"].changed.is_some());
+        let digest = |host: &mut Host<DirdiffService>, side, path: &str| {
+            host.call::<Vec<Option<String>>>(Request::Digest { side, paths: vec![path.into(), "none".into()] })
+        };
+        let now = digest(&mut host, RootName::B, "onlyb_dir").unwrap();
+        assert!(now[0].is_some());
+        assert_eq!(items["onlyb_dir"].digest, now[0]);
+        put(&t.b, "onlyb_dir/g/f3", "edited");
+        assert_ne!(digest(&mut host, RootName::B, "onlyb_dir").unwrap()[0], now[0]);
+        assert_ne!(digest(&mut host, RootName::A, "onlyb_dir").unwrap()[0], now[0]);
+        assert!(digest(&mut host, RootName::A, "../x").is_err());
+        put(&t.b, "onlyb_dir/g/f3", "x");
 
         // A one-sided directory copied over: compared as a directory.
         for f in ["onlyb_dir/f1", "onlyb_dir/f2", "onlyb_dir/g/f3"] {

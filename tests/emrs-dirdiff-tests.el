@@ -127,14 +127,12 @@ REL is appended as it is, so a name like ~ stays below DIR."
               (should (equal (emrs-dirdiff-test--keys only-a) '(:path :kind :status :a)))
               (should (equal (plist-get only-a :status) "only-a")))
             (let ((onlyb (cdr (assoc "onlyb" by-path))))
-              (should (equal (emrs-dirdiff-test--keys onlyb) '(:path :kind :status :b :files :changed)))
+              (should (equal (emrs-dirdiff-test--keys onlyb) '(:path :kind :status :b :files :digest)))
               (should (equal (plist-get onlyb :kind) "dir"))
               (should (equal (plist-get onlyb :status) "only-b"))
               (should (eql (plist-get onlyb :files) 2))
-              ;; The Lisp side finds the same time on disk.
-              (should (eql (plist-get onlyb :changed)
-                           (emrs-dirdiff--newest-change
-                            (emrs-dirdiff--survey (expand-file-name "onlyb" b))))))
+              (should (equal (emrs-call-sync inst '(:digest :side :b :paths ("onlyb")) 10)
+                             (list (plist-get onlyb :digest)))))
             (should (equal (cdr (assoc "sub" by-path))
                            '(:path "sub" :kind "dir" :status "done" :same 1)))
             (should (equal (cdr (assoc "" by-path))
@@ -1758,10 +1756,9 @@ nothing is left in it."
           (should (string-prefix-p
                    "Delete 1 entry (1 in A), 1 directory with everything in it, 1 changed since the comparison:\n"
                    (car emrs-dirdiff-test--prompts))))
-        ;; An edit that puts the old time back.
-        (let ((time (file-attribute-modification-time (file-attributes (concat a "/e/1")))))
-          (emrs-dirdiff-test--put a "e/1" "new")
-          (set-file-times (concat a "/e/1") time))
+        ;; An edit that keeps the size.
+        (emrs-dirdiff-test--put a "e/1" "new")
+        (set-file-times (concat a "/e/1") 1000)
         (should (equal (row "e" nil) "  e (A; changed since the comparison)"))
         ;; On both sides: a rename, a one-sided directory in it, an edit.
         (rename-file (concat b "/both/sub/s2") (concat b "/both/sub/s2-new"))
@@ -1774,13 +1771,73 @@ nothing is left in it."
         (emrs-dirdiff-test--put a "both/s4" "longer than it was")
         (should (equal (row "both" ?a)
                        "  both (A; 1 file in it not in the comparison; changed since the comparison)"))
-        ;; An item without the time of the last change, as older modules send.
+        ;; An item without a digest, as older modules send.
         (let ((item (gethash "d" emrs-dirdiff--items)))
           (puthash "d" (list :path "d" :kind "dir" :status "only-a" :a (plist-get item :a) :files 3)
                    emrs-dirdiff--items)
           (should (equal (row "d" nil) "  d (A)"))
           (delete-file (concat a "/d/1-new"))
           (should (equal (row "d" nil) "  d (A; changed since the comparison)")))))))
+
+(defun emrs-dirdiff-test--delete-row (path side)
+  "What the question of `D' says about PATH on SIDE; nothing is deleted."
+  (emrs-dirdiff-test--goto path)
+  (emrs-dirdiff-test--answering nil side
+    (emrs-dirdiff-delete)
+    (nth 1 (split-string (car emrs-dirdiff-test--prompts) "\n"))))
+
+(ert-deftest emrs-dirdiff-test-question-ignores-what-is-no-change ()
+  "Changes of permissions, links and times of directories are not named."
+  (emrs-dirdiff-test--with-trees (root a _b buffer)
+      (progn
+        (dolist (name '("mode" "link" "lock"))
+          (emrs-dirdiff-test--put a (concat name "/sub/f") "x"))
+        (add-name-to-file (concat a "/link/sub/f") (concat root "/other")))
+    ;; The times of these changes differ from those of the comparison.
+    (sleep-for 0.02)
+    (set-file-modes (concat a "/mode/sub/f") #o600)
+    (delete-file (concat root "/other"))
+    (make-symbolic-link "me@host.1:2" (concat a "/lock/sub/.#f"))
+    (delete-file (concat a "/lock/sub/.#f"))
+    (with-current-buffer buffer
+      (dolist (name '("mode" "link" "lock"))
+        (should (equal (emrs-dirdiff-test--delete-row name nil) (format "  %s (A)" name)))))))
+
+(ert-deftest emrs-dirdiff-test-question-about-unsearchable-directory ()
+  "A directory of mode r-- is not said to have changed when it has not."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a _b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "d/sub/f" "x")
+        (set-file-modes (concat a "/d/sub") #o444))
+    (with-current-buffer buffer
+      (should-not (string-search "changed" (emrs-dirdiff-test--delete-row "d" nil))))))
+
+(ert-deftest emrs-dirdiff-test-question-about-names-not-utf-8 ()
+  "Files whose names are not UTF-8 are known; a new one is still named."
+  (skip-unless (memq system-type '(gnu/linux berkeley-unix)))
+  (let ((bad (string-to-multibyte "\xe4\xf6")))
+    (emrs-dirdiff-test--with-trees (_root a b buffer)
+        (progn
+          (dolist (dir (list a b))
+            (emrs-dirdiff-test--put dir (concat "d/same" bad) "x")
+            (emrs-dirdiff-test--put dir (concat "d/" bad "/same") "x"))
+          (emrs-dirdiff-test--put b (concat "d/changed" bad) "x")
+          (emrs-dirdiff-test--put a (concat "d/changed" bad) "other")
+          (emrs-dirdiff-test--put a (concat "d/one" bad "/f") "x")
+          (emrs-dirdiff-test--put a "d/plain" "x"))
+      (with-current-buffer buffer
+        (emrs-dirdiff-toggle-same)
+        (emrs-dirdiff--redraw)
+        (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A)"))
+        (should (equal (emrs-dirdiff-test--delete-row "d" ?b) "  d (B)"))
+        ;; The module gives these two one name, so one is not known.
+        (emrs-dirdiff-test--put a (concat "d/same" (string-to-multibyte "\xf6\xe4")) "x")
+        (should (equal (emrs-dirdiff-test--delete-row "d" ?a)
+                       "  d (A; 1 file in it not in the comparison)"))
+        (emrs-dirdiff-test--put a (concat "d/one" bad "/new") "x")
+        (should (string-suffix-p "changed since the comparison)"
+                                 (emrs-dirdiff-test--delete-row "d" ?a)))))))
 
 (ert-deftest emrs-dirdiff-test-unshown-files-after-single-rescans ()
   "Rescans of single entries keep the counts right that the question uses."

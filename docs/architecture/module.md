@@ -55,11 +55,15 @@ chain) and pairs entries by name. Special files are told apart
 `std::os::unix::fs::FileTypeExt`; one unknown kind elsewhere). Two of the
 same kind are the same, different kinds have status `kind`; Lisp sees
 `:kind "other"` for all of them. `count_files` counts the files of a
-one-sided directory. `newest_change` finds the newest status change (ctime)
-in it, for the item's `:changed`; it includes what comparisons skip,
-because Elisp repeats it on disk without the ignore rules. A change within
-the same tick of the file system's clock (a few milliseconds) as the last
-one before the comparison is not noticed.
+one-sided directory. `digest` hashes the names, kinds,
+sizes, modification times and link targets in it, for the item's `:digest`,
+including what comparisons skip; the request `:digest` repeats it when
+Elisp asks before a deletion. It leaves out permissions, link counts and
+the times of directories, which change without a change of the contents (a
+`chmod`, another hard link removed, an Emacs lock file that came and went);
+the newest ctime would report all of these. The price: an edit that keeps
+the size and the modification time is not noticed. `find_lossy` finds the
+file for a path with U+FFFD in it, if only one fits.
 
 A rescan of a single entry (`:compare :path "x/y"`) walks the parent path
 from each root with `symlink_metadata` (`walk::rules_along`). The result is

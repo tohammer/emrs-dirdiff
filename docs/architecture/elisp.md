@@ -173,9 +173,12 @@ of everything in it), and `:unshown`, what of it the comparison did not
 show. A directory on both sides is compared by name with the items and the
 identical entries (one `:same` with `:below t`). Of a one-sided directory
 only the number of files is known, so files gone could hide new ones; its
-`:changed`, the newest status change below it, is compared with that on
-disk. The question names the unknown files and says "changed since the
-comparison". When the operation runs, `:seen` must still hold.
+`:digest` is compared with one that the module makes now (request
+`:digest`); without an answer it counts as changed. Names that are not
+UTF-8 are matched by what the module makes of them (`emrs-dirdiff--lossy`),
+each item for one file only. The question names the unknown files and says
+"changed since the comparison". When the operation runs, `:seen` must still
+hold.
 `emrs-dirdiff--delete-refusal` refuses to delete
 an `error` entry and a directory with one below it; a directory read in
 part is told from one not read at all by its `done` item

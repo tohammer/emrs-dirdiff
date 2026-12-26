@@ -110,9 +110,9 @@ pub struct Item {
     pub lines: Option<(u32, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<u64>,
-    /// For a directory on one side: [`walk::newest_change`].
+    /// For a directory on one side: [`walk::digest`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed: Option<i64>,
+    pub digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -544,13 +544,13 @@ fn one_sided(
     submit(job, node.clone(), rel, Task::Entry(Some(Kind::Dir)), move |job| {
         let opts = &job.settings.walk;
         // Before the count, so that a change in between shows as one later.
-        let changed = walk::newest_change(&path, &|| job.cancelled());
+        let digest = walk::digest(&path, &|| job.cancelled());
         let files = walk::count_files(&path, &rules.child(&path, opts), opts, &|| job.cancelled());
         if job.cancelled() {
             return false;
         }
         item.files = Some(files);
-        item.changed = changed;
+        item.digest = digest;
         job.emit(item);
         true
     });

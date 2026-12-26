@@ -113,6 +113,7 @@ Requests:
 |---|---|
 | `(:compare :path P :by :content\|:size-time :ignore-files BOOL :whitespace BOOL :hidden BOOL)` | A stream of entries (below) for the subtree at relative path `P` (`""` is the whole comparison). A new `:compare` cancels a running one of the same instance. The results of `P` replace those stored for `P` |
 | `(:same :dir P :below BOOL)` | The identical entries other than directories directly in directory `P`, as a list of entries with status `"same"` and both `:a` and `:b`, sorted by name; `nil` (the empty list) for an unknown directory. With `:below t` (default nil) also those of every directory below `P`. Directories present on both sides are known from their `done` items |
+| `(:digest :side :a\|:b :paths (P...))` | The digests, as in `:digest` below, of the directories `P` on that side as they are now, a list of strings; `nil` for one that cannot be found |
 | `(:cancel)` | Answers `nil`. Stops a running comparison; its stream ends with status `failed` and the error `(:kind service :message "cancelled" :data nil)` (emrs gives the module no way to end a stream `cancelled`; a stream cancelled from Elisp with `emrs-cancel` ends `cancelled` as usual). A stream stopped by a newer `:compare` ends the same way |
 
 `:by` takes the keywords `:content` and `:size-time`; the three options
@@ -129,7 +130,7 @@ Stream items are plists. Keys whose value would be `nil` are left out, so
  :b (:size 4300 :mtime 1760403600.0)
  :lines (12 4)                ; a list (ADDED REMOVED), for changed text files; left out otherwise
  :files 2                     ; for a directory present on one side: files below it
- :changed 1760403600000000    ; for the same: newest status change (ctime) below it, skipped entries included, in microseconds; left out where the system has none
+ :digest "9f0c2a417be35d68"   ; for the same: digest of the names, kinds, sizes, times and link targets below it, skipped entries included
  :same 37                     ; for done: identical files below this directory
  :message "Permission denied") ; for error
 ```
