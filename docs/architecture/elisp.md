@@ -157,9 +157,15 @@ Paths are joined to the roots by concatenation (`emrs-dirdiff--file`),
 never `expand-file-name`, which turns a top-level `~` into the home
 directory. Before each operation `emrs-dirdiff--op-problem` checks the
 entry on disk with `file-attributes` (which does not follow links) against
-the item, and `emrs-dirdiff--parents-real-p` checks that the root and
-every directory down to the entry are real directories. An entry that
-fails is skipped and reported "changed since the comparison". Every
+the item, `emrs-dirdiff--parents` that every directory down to the entry is
+a real one, and `emrs-dirdiff--root-there-p` that the roots have the file
+identifiers recorded when the last full comparison started (`--root-ids`).
+For the deletion of a one-sided entry it checks the other side too: the
+root is there and the entry absent. An entry that fails is skipped and
+reported with the reason. `emrs-dirdiff--delete-refusal` refuses to delete
+an `error` entry and a directory with one below it; a directory read in
+part is told from one not read at all by its `done` item
+(`emrs-dirdiff--partial-dir-p`). Every
 deletion passes the TRASH argument, so `delete-by-moving-to-trash`
 applies. `emrs-dirdiff--perform` runs the operations in order; on the
 first error, or a quit, it stops and reports "N of M done", queues the

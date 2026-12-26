@@ -33,4 +33,7 @@ deletions in particular. Details: spec section "Actions".
 - An entry that changed on disk after the comparison is skipped with a
   message; `g` brings the view up to date.
 - An action may skip some entries and do others; the report says which.
+- A directory in which something could not be read is not deleted, and a
+  one-sided entry only while the other side can be seen to lack it (added
+  2026-12-26): what is unknown is not shown.
 - More checks per operation; negligible next to the copy itself.

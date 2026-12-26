@@ -258,7 +258,9 @@ comparison showed:
   left alone.
 - Deleting asks which side with `read-char-choice` (A, B or both), once,
   only when an entry is present on both sides; an entry present on one
-  side is deleted there. Deleting a directory deletes everything in it.
+  side is deleted there. Deleting a directory deletes everything in it; a
+  directory in which something could not be compared is not deleted, because
+  that may be the only copy.
 - Deletions, including those of a replacement, use `delete-file` and
   `delete-directory` with the trash argument, so
   `delete-by-moving-to-trash` decides whether entries go to the trash.
@@ -278,7 +280,10 @@ Before each operation the entry is checked on disk against the
 comparison: the same kind on each side involved and, for files, the same
 size and modification time (to the second). Every directory between the
 root and the entry must be a real directory, not a symbolic link, so an
-operation never reaches outside the roots. An entry that fails is skipped
+operation never reaches outside the roots. The roots must still be the
+directories that were compared, not what is left after a disk was
+unmounted. Before an entry present on one side is deleted, the other side
+must be there without it. An entry that fails is skipped
 and reported as changed since the comparison; `g` brings the view up to
 date. Relative paths are appended to the roots as they are, so an entry
 named `~` is not the home directory.

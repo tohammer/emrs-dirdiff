@@ -296,8 +296,13 @@ An action works only on what the comparison showed (ADR 0002):
   comparison: same kind on each side involved, and for files the same
   size and modification time. Every component of the target's parent
   directory must be a real directory inside the root, not a symbolic
-  link. An entry that fails a check is skipped and reported as changed
-  since the comparison.
+  link, and each root the same directory as at the last full comparison
+  (not an empty mount point). A one-sided entry is deleted only when the
+  other root is there and the entry is absent in it. An entry that fails a
+  check is skipped and reported with the reason.
+- A directory that was read only in part, or holds an entry that could not
+  be compared, is not deleted: what is unknown on one side may be the only
+  copy on the other.
 - Relative paths are joined to the root without `~` expansion.
 - The confirmation lists the operations (up to ten, then a count), names
   the direction or side, and states separately how many existing files

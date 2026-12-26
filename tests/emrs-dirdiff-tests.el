@@ -1659,6 +1659,141 @@ differences are copied; one whose listing failed as a whole does not expand."
       (should (member "Nothing to copy A → B: bad (could not be compared)"
                       emrs-dirdiff-test--messages)))))
 
+;;;; Entries of which one side is not known
+
+(defun emrs-dirdiff-test--delete-skipped-p (path)
+  "Ask to delete PATH; non-nil when it was skipped and compare again advised."
+  (puthash path t emrs-dirdiff--marks)
+  (emrs-dirdiff-test--answering t ?a
+    (emrs-dirdiff-delete)
+    (clrhash emrs-dirdiff--marks)
+    (seq-some (lambda (m)
+                (string-match-p (format "\\`Delete: 0 of 1 done; skipped, %s (.*); press g" path) m))
+              emrs-dirdiff-test--messages)))
+
+(ert-deftest emrs-dirdiff-test-delete-needs-the-other-side ()
+  "A one-sided entry is deleted only when the other side is there without it."
+  (emrs-dirdiff-test--with-trees (root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "x" "only copy")
+        (emrs-dirdiff-test--put a "sub/y" "only copy")
+        (emrs-dirdiff-test--put a "sub/same" "s")
+        (emrs-dirdiff-test--put b "sub/same" "s"))
+    (with-current-buffer buffer
+      ;; It has appeared there.
+      (emrs-dirdiff-test--put b "x" "other")
+      (should (emrs-dirdiff-test--delete-skipped-p "x"))
+      (delete-file (concat b "/x"))
+      ;; Its directory there cannot be read.
+      (unless (zerop (user-uid))
+        (set-file-modes (concat b "/sub") #o000)
+        (should (emrs-dirdiff-test--delete-skipped-p "sub/y"))
+        (set-file-modes (concat b "/sub") #o755))
+      ;; Its directory there became a link.
+      (rename-file (concat b "/sub") (concat root "/moved"))
+      (make-symbolic-link (concat root "/moved") (concat b "/sub"))
+      (should (emrs-dirdiff-test--delete-skipped-p "sub/y"))
+      (delete-file (concat b "/sub"))
+      (rename-file (concat root "/moved") (concat b "/sub"))
+      ;; The root is gone, is a file, or is another directory: what an
+      ;; unmounted disk leaves.
+      (rename-file b (concat root "/unmounted"))
+      (should (emrs-dirdiff-test--delete-skipped-p "x"))
+      (emrs-dirdiff-test--put root "b" "file")
+      (should (emrs-dirdiff-test--delete-skipped-p "x"))
+      (delete-file b)
+      (make-directory b)
+      (should (emrs-dirdiff-test--delete-skipped-p "x"))
+      (delete-directory b)
+      (rename-file (concat root "/unmounted") b)
+      (should (file-exists-p (concat a "/x")))
+      (should (file-exists-p (concat a "/sub/y")))
+      ;; Everything is as the comparison saw it.
+      (should-not (emrs-dirdiff-test--delete-skipped-p "x"))
+      (should-not (file-exists-p (concat a "/x"))))))
+
+(ert-deftest emrs-dirdiff-test-rescan-with-root-gone-deletes-nothing ()
+  "An entry compared again while a root is gone cannot be deleted."
+  (emrs-dirdiff-test--with-fixture (root a b buffer)
+    (rename-file b (concat root "/unmounted"))
+    (with-current-buffer buffer
+      (emrs-dirdiff--rescan-paths '("changed.txt"))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (puthash "changed.txt" t emrs-dirdiff--marks)
+      (emrs-dirdiff-test--answering t ?a
+        (emrs-dirdiff-delete))
+      (should (file-exists-p (concat a "/changed.txt"))))))
+
+(ert-deftest emrs-dirdiff-test-unread-directory-refused ()
+  "A directory whose listing failed as a whole is not taken for one read in
+part because an entry below it was compared again."
+  (with-temp-buffer
+    (emrs-dirdiff-mode)
+    (setq emrs-dirdiff--a "/nonexistent/emrs-dirdiff/a/"
+          emrs-dirdiff--b "/nonexistent/emrs-dirdiff/b/"
+          emrs-dirdiff--state 'done)
+    (dolist (item '((:path "bad" :kind "dir" :status "error"
+                     :a (:size 0 :mtime 1.0) :b (:size 0 :mtime 1.0)
+                     :message "Permission denied")
+                    (:path "" :kind "dir" :status "done" :same 0)
+                    (:path "bad/x" :kind "file" :status "changed"
+                     :a (:size 1 :mtime 1.0) :b (:size 2 :mtime 1.0))))
+      (emrs-dirdiff--model-add item))
+    (emrs-dirdiff--redraw)
+    (emrs-dirdiff-test--goto "bad")
+    (emrs-dirdiff-test--answering nil ?a
+      (emrs-dirdiff-delete)
+      (should-not emrs-dirdiff-test--prompts)
+      (should (equal emrs-dirdiff-test--messages
+                     '("Nothing to delete: bad (could not be compared)"))))
+    (emrs-dirdiff-test--answering nil ?a
+      (emrs-dirdiff-copy-a-to-b)
+      (should-not emrs-dirdiff-test--prompts)
+      (should (equal emrs-dirdiff-test--messages
+                     '("Nothing to copy A → B: bad (could not be compared)"))))))
+
+(ert-deftest emrs-dirdiff-test-delete-refuses-partly-known-directory ()
+  "A directory is not deleted when something in it could not be compared.
+The items are those of a listing that broke off."
+  (with-temp-buffer
+    (emrs-dirdiff-mode)
+    (setq emrs-dirdiff--a "/nonexistent/emrs-dirdiff/a/"
+          emrs-dirdiff--b "/nonexistent/emrs-dirdiff/b/"
+          emrs-dirdiff--state 'done)
+    (dolist (item '((:path "top/sub" :kind "dir" :status "error"
+                     :a (:size 0 :mtime 1.0) :b (:size 0 :mtime 1.0)
+                     :message "some entries could not be read: I/O error")
+                    (:path "top/sub/dir" :status "error" :a (:size 0 :mtime 1.0)
+                     :message "cannot tell whether it is in B: I/O error")
+                    (:path "top/sub/x" :kind "file" :status "changed"
+                     :a (:size 1 :mtime 1.0) :b (:size 2 :mtime 1.0))
+                    (:path "top/sub" :kind "dir" :status "done" :same 0)
+                    (:path "top" :kind "dir" :status "done" :same 0)
+                    (:path "" :kind "dir" :status "done" :same 0)))
+      (emrs-dirdiff--model-add item))
+    (emrs-dirdiff--redraw)
+    (should (equal (emrs-dirdiff-test--body (current-buffer))
+                   '("M  ▾ top/                   1 changed, 2 errors"
+                     "!    ▾ sub/                 some entries could not be read: I/O error"
+                     "!        dir                cannot tell whether it is in B: I/O error"
+                     "M        x                  1 → 2")))
+    (pcase-dolist (`(,path . ,reason)
+                   '(("top/sub" . "it could be read only in part")
+                     ("top/sub/dir" . "could not be compared")
+                     ("top" . "top/sub in it could not be compared")))
+      (emrs-dirdiff-test--goto path)
+      (emrs-dirdiff-test--answering nil ?a
+        (emrs-dirdiff-delete)
+        (should-not emrs-dirdiff-test--prompts)
+        (should (equal emrs-dirdiff-test--messages
+                       (list (format "Nothing to delete: %s (%s)" path reason))))))
+    ;; What was compared in it can be copied; the rest is named.
+    (emrs-dirdiff-test--goto "top")
+    (emrs-dirdiff-test--answering nil nil
+      (emrs-dirdiff-copy-a-to-b)
+      (should (equal emrs-dirdiff-test--prompts
+                     '("Copy 1 entry A → B: 1 file overwritten:\n  top/sub/x (overwrite)\nLeft out: top/sub (some entries could not be read: I/O error), top/sub/dir (could not be compared)\nProceed? "))))))
+
 ;;;; Copies are made beside the target, then put in its place
 
 (defun emrs-dirdiff-test--tree-state (dir)

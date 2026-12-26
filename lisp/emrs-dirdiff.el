@@ -135,6 +135,10 @@ ON-EXIT, if given, is called as (ON-EXIT INSTANCE STATUS ERR) then."
 (defvar-local emrs-dirdiff--b nil
   "Root B of this buffer: an absolute true directory name.")
 
+(defvar-local emrs-dirdiff--root-ids nil
+  "Alist: side -> file identifier of its root when everything was last compared.
+An unmounted disk leaves another directory in the place of its root.")
+
 (defvar-local emrs-dirdiff--by 'content
   "Comparison method of this buffer: `content' or `size-time'.")
 
@@ -539,9 +543,14 @@ has neither."
          t)))
 
 (defun emrs-dirdiff--partial-dir-p (path item)
-  "Non-nil when PATH with ITEM is a directory that could be read in part."
+  "Non-nil when PATH with ITEM is a directory that could be read in part.
+Its `done' item follows, unlike that of a directory whose listing failed
+as a whole.  That one can have entries below it too, from a rescan."
   (and (emrs-dirdiff--dir-error-p item)
-       (emrs-dirdiff--expandable-p path)))
+       (emrs-dirdiff--expandable-p path)
+       (or (gethash path emrs-dirdiff--done)
+           (string-prefix-p "some entries could not be read"
+                            (or (plist-get item :message) "")))))
 
 (defun emrs-dirdiff--comparing-p (path)
   "Non-nil when PATH is a directory whose comparison has not finished."
@@ -1310,7 +1319,10 @@ starts the instance first if it is not running."
     ;; The elapsed time is that of the last comparison of everything.
     (when (equal path "")
       (setq emrs-dirdiff--started (float-time)
-            emrs-dirdiff--ended nil))
+            emrs-dirdiff--ended nil
+            emrs-dirdiff--root-ids (mapcar (lambda (side)
+                                             (cons side (emrs-dirdiff--root-id side)))
+                                           '(a b))))
     (when emrs-dirdiff--instance
       (condition-case err
           (let (call)
@@ -1801,36 +1813,64 @@ compared to the second."
       (and (equal (car disk) expected)
            (emrs-dirdiff--meta-matches-p disk meta))))))
 
-(defun emrs-dirdiff--parents-real-p (path side)
-  "Non-nil when the root of SIDE and each directory above PATH are real.
-Real means a directory, not a symbolic link: a link would take the
-operation out of the root."
-  (let* ((root (emrs-dirdiff--root side))
-         (ok (eq (car (file-attributes (directory-file-name root))) t))
-         (start 0)
-         i)
-    (while (and ok (setq i (string-search "/" path start)))
-      (setq ok (eq (car (file-attributes (concat root (substring path 0 i)))) t)
-            start (1+ i)))
-    ok))
+(defun emrs-dirdiff--root-id (side)
+  "Return the file identifier of the root of SIDE; nil if it is no directory."
+  (let ((attrs (ignore-errors
+                 (file-attributes (directory-file-name (emrs-dirdiff--root side))))))
+    (and (eq (car attrs) t) (file-attribute-file-identifier attrs))))
+
+(defun emrs-dirdiff--root-there-p (side)
+  "Non-nil when the root of SIDE is the directory that was compared."
+  (let ((id (emrs-dirdiff--root-id side))
+        (compared (assq side emrs-dirdiff--root-ids)))
+    (and id (or (not compared) (equal id (cdr compared))))))
+
+(defun emrs-dirdiff--parents (path side)
+  "Return what the directories above PATH on SIDE are.
+`real' when each is a directory, not a symbolic link: a link would take
+the operation out of the root.  `missing' when one does not exist and
+those above it are real; else nil.  Signal an error when one cannot be
+examined."
+  (let ((root (emrs-dirdiff--root side))
+        (result 'real)
+        (start 0)
+        i)
+    (while (and (eq result 'real) (setq i (string-search "/" path start)))
+      (let ((attrs (file-attributes (concat root (substring path 0 i)))))
+        (setq result (cond ((null attrs) 'missing) ((eq (car attrs) t) 'real))
+              start (1+ i))))
+    result))
 
 (defun emrs-dirdiff--op-problem (op)
-  "Return why OP cannot run now, or nil when it can."
+  "Return why OP cannot run now, or nil when it can.
+Before the only copy of an entry is deleted, the other side must be
+there, without it."
   (let* ((path (plist-get op :path))
          (item (plist-get op :item))
          (kind (plist-get op :op))
-         (sides (if (eq kind 'delete) (list (plist-get op :side)) '(a b))))
-    (cond
-     ((not (cl-every (lambda (side)
-                       (and (emrs-dirdiff--parents-real-p path side)
-                            (emrs-dirdiff--side-matches-p path side item)))
-                     sides))
-      "changed since the comparison")
-     ((and (memq kind '(new replace))
-           (not (member (car (emrs-dirdiff--disk
-                              (emrs-dirdiff--file path (plist-get op :from))))
-                        '("file" "dir" "link"))))
-      "a special file"))))
+         (sides (if (eq kind 'delete) (list (plist-get op :side)) '(a b)))
+         (without (and (eq kind 'delete)
+                       (pcase (plist-get item :status) ("only-a" 'b) ("only-b" 'a))))
+         (gone (cl-find-if-not #'emrs-dirdiff--root-there-p
+                               (if without (cons without sides) sides))))
+    (condition-case err
+        (cond
+         (gone
+          (format "%s is not the directory that was compared" (upcase (symbol-name gone))))
+         ((not (and (or (not without)
+                        (and (emrs-dirdiff--parents path without)
+                             (emrs-dirdiff--side-matches-p path without item)))
+                    (cl-every (lambda (side)
+                                (and (eq (emrs-dirdiff--parents path side) 'real)
+                                     (emrs-dirdiff--side-matches-p path side item)))
+                              sides)))
+          "changed since the comparison")
+         ((and (memq kind '(new replace))
+               (not (member (car (emrs-dirdiff--disk
+                                  (emrs-dirdiff--file path (plist-get op :from))))
+                            '("file" "dir" "link"))))
+          "a special file"))
+      (file-error (format "cannot be checked: %s" (error-message-string err))))))
 
 ;;;;; Running
 
@@ -1964,7 +2004,7 @@ last step, so the target is either as it was or complete."
               (_ (emrs-dirdiff--copy-new src new))))
           ;; Other programs may have changed either side meanwhile.
           (when-let* ((problem (emrs-dirdiff--op-problem op)))
-            (error "It was %s" problem))
+            (error "Not finished: %s" problem))
           (pcase (plist-get op :op)
             ('new (rename-file new dst))
             ((or 'overwrite 'relink) (rename-file new dst t))
@@ -2207,6 +2247,28 @@ See `emrs-dirdiff-copy-a-to-b'."
 
 ;;;;; Delete
 
+(defun emrs-dirdiff--delete-refusal (entry)
+  "Return why ENTRY is never deleted, or nil.
+Deleting takes everything in a directory along, so all of it must have
+been compared: what could not be read on one side may be the only copy."
+  (let ((path (plist-get entry :path))
+        (item (plist-get entry :item)))
+    (cond
+     ((emrs-dirdiff--partial-dir-p path item)
+      "it could be read only in part")
+     ((eq (plist-get entry :status) 'error)
+      "could not be compared")
+     ((> (aref (emrs-dirdiff--counts-of path)
+               (cl-position 'error emrs-dirdiff--statuses))
+         0)
+      (let (errors)
+        (maphash (lambda (p i)
+                   (when (and (equal (plist-get i :status) "error")
+                              (emrs-dirdiff--at-or-below-p p path))
+                     (push p errors)))
+                 emrs-dirdiff--items)
+        (format "%s in it could not be compared" (car (sort errors #'string<))))))))
+
 (defun emrs-dirdiff--plan-delete (entries choice)
   "Return (OPS . LEFT-OUT) to delete ENTRIES.
 CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
@@ -2214,10 +2276,10 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
     (dolist (entry entries)
       (let* ((path (plist-get entry :path))
              (item (plist-get entry :item))
-             (sides (emrs-dirdiff--sides entry)))
-        (if (and (eq (plist-get entry :status) 'error)
-                 (not (emrs-dirdiff--partial-dir-p path item)))
-            (push (cons path "could not be compared") left-out)
+             (sides (emrs-dirdiff--sides entry))
+             (refusal (emrs-dirdiff--delete-refusal entry)))
+        (if refusal
+            (push (cons path refusal) left-out)
           (when (cdr sides)
             (setq sides (pcase choice (?a '(a)) (?b '(b)) (_ '(a b)))))
           (dolist (side sides)
@@ -2262,9 +2324,7 @@ it.  Each entry is checked on disk against the comparison first.
   (interactive nil emrs-dirdiff-mode)
   (pcase-let* ((`(,entries . ,refused) (emrs-dirdiff--targets))
                (choice (when (cl-some (lambda (e)
-                                        (and (or (not (eq (plist-get e :status) 'error))
-                                                 (emrs-dirdiff--partial-dir-p
-                                                  (plist-get e :path) (plist-get e :item)))
+                                        (and (not (emrs-dirdiff--delete-refusal e))
                                              (cdr (emrs-dirdiff--sides e))))
                                       entries)
                          (read-char-choice
