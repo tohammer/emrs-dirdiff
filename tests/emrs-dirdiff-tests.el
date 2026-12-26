@@ -2496,7 +2496,9 @@ the trash under their own names; copies in the making do not."
       (let ((file (emrs-dirdiff--file name 'a)))
         (should-not (file-remote-p file))
         (should (equal (file-name-unquote file t) (concat "/" name)))
-        (should (equal (file-name-nondirectory file) name))))
+        (should (equal (file-name-nondirectory file) name))
+        (should-not (file-attributes file))))
+    (should (file-remote-p "/ssh:nohost.invalid:/tmp"))
     (should (equal (emrs-dirdiff--file "etc/a:b" 'a) "/etc/a:b"))))
 
 (defun emrs-dirdiff-test--with-failing-rename (dst function)

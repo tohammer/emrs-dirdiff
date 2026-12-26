@@ -321,7 +321,12 @@ top-level entry named ~ into the home directory.  With the root /, a
 colon in the first name would make it a quoted or a remote file name."
   (let* ((root (emrs-dirdiff--root side))
          (file (if (equal path "") root (concat (file-name-as-directory root) path))))
-    (if (string-match-p "\\`/[^/]*:" file) (concat "/:" file) file)))
+    (if (not (string-match-p "\\`/[^/]*:" file))
+        file
+      ;; Until Tramp is loaded, a quoted name that looks remote makes Emacs
+      ;; forget to load it for remote files (seen in Emacs 31.1).
+      (require 'tramp)
+      (concat "/:" file))))
 
 ;;;; Model
 
