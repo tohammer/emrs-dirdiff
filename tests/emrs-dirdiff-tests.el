@@ -2244,6 +2244,60 @@ copied with its modes, times and links."
         (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
         (should (equal (emrs-dirdiff-test--tree-state b) before))))))
 
+(ert-deftest emrs-dirdiff-test-target-changed-during-copy-stays ()
+  "A target that another program changes while the copy is made is kept."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "f" "from A")
+        (emrs-dirdiff-test--put b "f" "old"))
+    (with-current-buffer buffer
+      (emrs-dirdiff-test--goto "f")
+      (let ((change (lambda (&rest _)
+                      (emrs-dirdiff-test--put b "f" "written meanwhile"))))
+        (emrs-dirdiff-test--answering t nil
+          (unwind-protect
+              (progn (advice-add 'copy-file :after change)
+                     (emrs-dirdiff-copy-a-to-b))
+            (advice-remove 'copy-file change))
+          (should (string-match-p "Not finished: .*changed since the comparison"
+                                  (cadr (car emrs-dirdiff-test--warnings))))))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (should (equal (emrs-dirdiff-test--read (concat b "/f")) "written meanwhile"))
+      (should (equal (emrs-dirdiff-test--names b) '("f"))))))
+
+(ert-deftest emrs-dirdiff-test-failed-replace-moves-target-back ()
+  "Without the trash, a copy that cannot be put in place leaves the target."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/inner" "old dir"))
+    (let ((before (emrs-dirdiff-test--tree-state b)))
+      (with-current-buffer buffer
+        (emrs-dirdiff-test--goto "k")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-test--with-failing-rename
+           (concat b "/k") #'emrs-dirdiff-copy-a-to-b)
+          (should (string-match-p "No space left" (cadr (car emrs-dirdiff-test--warnings)))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--tree-state b) before))))))
+
+(ert-deftest emrs-dirdiff-test-delete-undeletable-directory-stays ()
+  "`D' leaves a directory that cannot be deleted whole as it is."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a _b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "d/a" "precious")
+        (emrs-dirdiff-test--put a "d/locked/f" "precious")
+        (set-file-modes (concat a "/d/locked") #o555))
+    (let ((before (emrs-dirdiff-test--tree-state a)))
+      (with-current-buffer buffer
+        (emrs-dirdiff-test--goto "d")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-delete)
+          (should (string-match-p "d/locked" (cadr (car emrs-dirdiff-test--warnings)))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--tree-state a) before))))))
+
 (ert-deftest emrs-dirdiff-test-delete-in-write-protected-parent ()
   "A directory whose parent is write-protected is not emptied by `D'."
   (skip-unless (not (zerop (user-uid))))
@@ -2481,6 +2535,27 @@ the header claim a complete result; only `g' does."
         (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
         (should (equal (emrs-dirdiff-test--header buffer)
                        "1 changed · 1 only in A · 1 only in B · 1 kind differs · 4 same (hidden)"))))))
+
+(ert-deftest emrs-dirdiff-test-replaced-rescan-keeps-results ()
+  "A rescan cut short by a new one, or never started, keeps the results."
+  (emrs-dirdiff-test--with-fixture (_root _a _b buffer)
+    (with-current-buffer buffer
+      (cl-flet ((check-kept ()
+                  (should (equal (emrs-dirdiff-test--body buffer) emrs-dirdiff-test--tree))
+                  (should (eql (gethash "" emrs-dirdiff--done) 3))
+                  (should (eql (gethash "deep/er" emrs-dirdiff--done) 1))))
+        (check-kept)
+        ;; The second starts while the first is running.
+        (emrs-dirdiff--compare "deep")
+        (emrs-dirdiff--compare "changed.txt")
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (check-kept)
+        ;; The module does not take the request.
+        (cl-letf (((symbol-function 'emrs-call-stream)
+                   (lambda (&rest _) (signal 'emrs-error '(service "refused" nil)))))
+          (emrs-dirdiff--compare "deep"))
+        (should (eq emrs-dirdiff--state 'failed))
+        (check-kept)))))
 
 (ert-deftest emrs-dirdiff-test-stopped-rescan-keeps-identical ()
   "A stopped rescan keeps the identical entries, in the module too."
