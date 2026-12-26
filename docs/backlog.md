@@ -84,88 +84,38 @@ A rescan of one entry lists its whole parent directory, and that listing
 cannot be interrupted. Revisit if rescans after actions feel slow in
 directories with very many entries.
 
-### "Same" counts after a single-path rescan
+## Review of 2026-12-26: open points
 
-A rescan of one entry does not update the identical-file counts of its
-ancestors; `g` recomputes them. Revisit together with any change to how
-rescans report counts.
+Origin: full review of emrs, quarry and emrs-dirdiff, 2026-12-26. Its other
+findings are fixed on the branch `fix/review-2026-12-26`; these wait for a
+decision or were found while fixing.
 
-## Review of 2026-12-26: actions on files
-
-Origin: full review of emrs, quarry and emrs-dirdiff, 2026-12-26, at commit
-19bd4cb (line numbers are of that commit). Not fixed yet; "run" means
-reproduced, "read" means found by reading only. The three high ones here and
-in the next section can cost files; do them first.
-
-- **High: `replace` deletes the target before the copy succeeds**
-  (`lisp/emrs-dirdiff.el:1776-1778`; run). For a kind difference with an
-  unreadable source, the target directory is gone and the message says "0 of
-  1 done". A full disk, a FIFO in the tree or `C-g` take the same path
-  (read). Recoverable only with `delete-by-moving-to-trash`. Fix: copy to a
-  temporary name in the target's parent, then delete the old target and
-  rename. No test covers a failing `replace`.
-- **Medium: overwriting writes into the existing file** (`:1774`; run). A
-  target hard-linked to a file outside the roots changes there too (`rsync
-  --link-dest`, `cp -al`), against the README's "never reaches outside the
-  roots"; a copy that is interrupted leaves a truncated target. Fix: a
-  temporary in the same directory and `rename-file`, shared with the item
-  above.
-- **Medium: deleting a directory checks only that it is still a directory**
-  (`:1696`, `:2021-2048`; run). Ignored files, `.git` and files added since
-  the comparison go too, while the row can say "0 files"; `replace` has the
-  same gap, and for a kind difference any other kind passes (`:1689`). Fix:
-  count what is on disk before the question, name what the comparison did
-  not show, and check again before running.
-- **Medium, to decide: `D` deletes identical entries** (`:2004-2019`; run),
-  although spec and README leave them out of actions. Recommended: allow it,
-  name "N identical" in the question and correct both texts;
-  `emrs-dirdiff-test-tilde-names` relies on it.
-- **Medium, to decide: actions on a directory ignore the active filter**
-  (`:1911-1916`; run); marks on hidden rows act too (read). Recommended:
-  only visible entries; else say "N hidden by the filter" in the question.
-- **Low: after an action point jumps to the parent directory**
-  (`:1026-1031`; run), so pressing the key again plans the whole directory.
-  Fix: go to the next sibling.
-- **Low: a link retargeted since the comparison is overwritten** without
-  "changed since" (`:1696`; run). Fix: send the targets in the item.
-- **Low: one FIFO or socket in a one-sided directory stops the whole
-  action** (`:1760`; run), with a half-copied directory left; files in a
-  copied directory also lose mode bits to the umask. Fix: copy entry by
-  entry, skip and report special files.
-- **Missing tests:** `delete-by-moving-to-trash` at t, hard-linked targets,
-  ignored or added files in a deleted directory, actions under a filter.
-
-## Review of 2026-12-26: comparison results
-
-Origin, commit and evidence marks as in the section above.
-
-- **High: a rescan reports an unreachable side as absent**
-  (`src/walk.rs:340-349`, `src/session.rs:564`; run). When a root is gone
-  (unmounted disk) or a parent directory cannot be read, `C-u g` on an entry
-  gives `only-b` without a message, while a full comparison gives an error.
-  `D` then deletes the remaining copy after its usual question;
-  `emrs-dirdiff--op-problem` looks only at the side being deleted (read).
-  Fix: `rules_along` tells "not a directory or not found" from any other
-  error and from a root that is no directory; those become `error` items.
-  Before deleting a one-sided entry, also check that the other root exists.
-- **High: after a stopped comparison a later rescan makes the header claim a
-  complete result** (`lisp/emrs-dirdiff.el:1180-1200`, `:382`, `:962-966`;
-  run). `--on-end` sets `done` for any path, so after copying one entry it
-  said "No differences" where `g` found 60. A stopped or (read) failed
-  rescan also drops the entries below its path. Fix: keep the incomplete
-  paths apart from the stream state, show "incomplete, press g" while any
-  remain, and keep the old items until a rescan ends `done`.
-- **Medium: a listing that breaks off reports the rest as one-sided**
-  (`src/session.rs:392-403`, `src/walk.rs:252-269`; run with a failing
-  `readdir`). The directory's row shows the error, its entries look like
-  "Only in B". `begin_entry` handles this correctly. Fix: no one-sided
-  verdicts for entries absent on a side that was read in part.
-- **Low, to decide: `:files` of a one-sided directory is too low**
-  (`src/walk.rs:360-379`; run). It leaves out ignored, `.git`, hidden and
-  unreadable files, which actions take along. Recommended: count everything
-  and report unreadable subdirectories; else change the spec text.
-- **Missing tests:** header and model after a stop and a later rescan; a
-  real partial listing.
+- **To decide: `D` deletes identical entries,** although spec and README
+  leave them out of actions. Recommended: allow it, name "N identical" in
+  the question and correct both texts; `emrs-dirdiff-test-tilde-names`
+  relies on it.
+- **To decide: actions on a directory ignore the active filter;** marks on
+  hidden rows act too. Recommended: only visible entries; else say "N
+  hidden by the filter" in the question.
+- **To decide: `:files` of a one-sided directory is too low**
+  (`count_files` in `src/walk.rs`). It leaves out ignored, `.git`, hidden
+  and unreadable files, which actions take along; the question of an
+  action counts them since the fix, the row does not. Recommended: count
+  everything and report unreadable subdirectories; else change the spec
+  text.
+- **An unmounted disk that leaves an empty mount point** looks like an
+  empty root to a full comparison, so everything is one-sided. Actions
+  compare the root's inode and device with those of the last full
+  comparison, so only a full comparison after the unmount is affected.
+  Option: remember the root when the session starts and say in the header
+  that it is another directory now.
+- **After a stop, a directory that was not reached counts as "same"** in
+  its row; only the header says that the result is incomplete.
+- **A link retargeted within the same second to a target of equal length**
+  is not noticed before an action. Option: send the targets in the item.
+- **Overwriting loses `user.*` extended attributes** of the target, and its
+  owner where the system does not allow keeping it (ADR 0005).
+- **`actions/checkout` in `ci.yml` is not pinned to a commit.**
 
 ## Extensions weighed on 2026-12-26
 
