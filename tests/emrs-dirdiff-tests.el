@@ -1230,7 +1230,7 @@ Prompts, messages and warnings are recorded in the variables above;
       (emrs-dirdiff-test--answering t nil
         (emrs-dirdiff-copy-a-to-b)
         (should (equal emrs-dirdiff-test--prompts
-                       '("Copy 1 entry A → B: 1 directory replaced (deleted):\n  kindy (replace)\nProceed? "))))
+                       '("Copy 1 entry A → B: 1 directory replaced (deleted, with 1 file not in the comparison):\n  kindy (replace; 1 file in it not in the comparison)\nProceed? "))))
       (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
       (should (equal (emrs-dirdiff-test--read (expand-file-name "kindy" b)) "file"))
       (should-not (gethash "kindy" emrs-dirdiff--items)))))
@@ -1498,7 +1498,7 @@ nested kind difference is replaced."
       (emrs-dirdiff-test--answering t nil
         (emrs-dirdiff-copy-a-to-b)
         (should (equal emrs-dirdiff-test--prompts
-                       '("Copy 3 entries A → B: 1 file overwritten, 1 directory replaced (deleted):\n  top/deep/x (overwrite)\n  top/k (replace)\n  top/new (new)\nProceed? ")))
+                       '("Copy 3 entries A → B: 1 file overwritten, 1 directory replaced (deleted, with 1 file not in the comparison):\n  top/deep/x (overwrite)\n  top/k (replace; 1 file in it not in the comparison)\n  top/new (new)\nProceed? ")))
         (should (member "Copy A → B: 3 of 3 done" emrs-dirdiff-test--messages)))
       (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
       (should (equal (emrs-dirdiff-test--read (concat b "/top/a.log")) "from b"))
@@ -1658,6 +1658,132 @@ differences are copied; one whose listing failed as a whole does not expand."
       (should-not emrs-dirdiff-test--prompts)
       (should (member "Nothing to copy A → B: bad (could not be compared)"
                       emrs-dirdiff-test--messages)))))
+
+;;;; What an action deletes without having shown it
+
+(ert-deftest emrs-dirdiff-test-delete-names-unshown-files ()
+  "The question counts the files in a directory the comparison did not show."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a ".ignore" "*.log\n")
+        (emrs-dirdiff-test--put b ".ignore" "*.log\n")
+        (emrs-dirdiff-test--put a "one/x.log" "ignored")
+        (emrs-dirdiff-test--put a "one/.git/config" "skipped")
+        (emrs-dirdiff-test--put a "both/same" "s")
+        (emrs-dirdiff-test--put b "both/same" "s")
+        (emrs-dirdiff-test--put a "both/changed" "1")
+        (emrs-dirdiff-test--put b "both/changed" "22")
+        (emrs-dirdiff-test--put a "both/sub/only" "o")
+        (emrs-dirdiff-test--put a "both/k/x" "dir")
+        (emrs-dirdiff-test--put b "both/k" "file")
+        (emrs-dirdiff-test--put b "both/only-b" "b")
+        (emrs-dirdiff-test--put b "both/y.log" "ignored"))
+    (with-current-buffer buffer
+      (cl-flet ((question (path side)
+                  (emrs-dirdiff-test--goto path)
+                  (emrs-dirdiff-test--answering nil side
+                    (emrs-dirdiff-delete)
+                    (car emrs-dirdiff-test--prompts))))
+        ;; The row says "0 files".
+        (should (eql (plist-get (gethash "one" emrs-dirdiff--items) :files) 0))
+        (should (equal (question "one" nil)
+                       "Delete 1 entry (1 in A), 1 directory with everything in it, 2 files not in the comparison:\n  one (A; 2 files in it not in the comparison)\nProceed? "))
+        ;; Added since the comparison.
+        (emrs-dirdiff-test--put a "one/new" "n")
+        (should (string-match-p "one (A; 3 files in it" (question "one" nil)))
+        ;; The contents of the directory of a kind difference were not listed.
+        (should (string-match-p "both (A; 1 file in it" (question "both" ?a)))
+        (should (string-match-p "both (B; 1 file in it" (question "both" ?b)))
+        (delete-file (concat b "/both/y.log"))
+        (should (equal (question "both" ?b)
+                       "Delete 1 entry (1 in B), 1 directory with everything in it:\n  both (B)\nProceed? "))))))
+
+(ert-deftest emrs-dirdiff-test-unshown-files-after-single-rescans ()
+  "Rescans of single entries keep the counts right that the question uses."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (dolist (name '("d/one" "d/two" "d/three"))
+        (emrs-dirdiff-test--put a name "same")
+        (emrs-dirdiff-test--put b name (if (equal name "d/one") "different" "same")))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (should (emrs-dirdiff-test--wait
+               (lambda () (eq (car (gethash "d" emrs-dirdiff--same)) 'done))))
+      (cl-flet ((question ()
+                  (emrs-dirdiff-test--goto "d")
+                  (emrs-dirdiff-test--answering nil ?b
+                    (emrs-dirdiff-delete)
+                    (car emrs-dirdiff-test--prompts))))
+        ;; d/one becomes identical.
+        (emrs-dirdiff-test--goto "d/one")
+        (emrs-dirdiff-test--answering t nil (emrs-dirdiff-copy-a-to-b))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (eql (gethash "d" emrs-dirdiff--done) 3))
+        (should (string-search "\n  d (B)\n" (question)))
+        ;; d/two exists only in B now; an ignored file is not hidden by that.
+        (delete-file (concat a "/d/two"))
+        (emrs-dirdiff--rescan-paths '("d/two"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (eql (gethash "d" emrs-dirdiff--done) 2))
+        (should (eql (gethash "" emrs-dirdiff--done) 2))
+        (emrs-dirdiff-test--put b "d/.git/x" "skipped")
+        (should (string-search "\n  d (B; 1 file in it not in the comparison)\n" (question)))))))
+
+(ert-deftest emrs-dirdiff-test-target-changed-during-question ()
+  "What was added or changed while the question was open is not deleted."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "one/sub/x" "x")
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/sub/x" "x"))
+    (with-current-buffer buffer
+      (dolist (case (list (list "one" #'emrs-dirdiff-delete
+                                (concat a "/one/sub") "Delete: 0 of 1 done")
+                          (list "k" #'emrs-dirdiff-copy-a-to-b
+                                (concat b "/k/sub") "Copy A → B: 0 of 1 done")))
+        (pcase-let ((`(,path ,command ,dir ,done) case))
+          (emrs-dirdiff-test--goto path)
+          (emrs-dirdiff-test--answering
+              (progn (emrs-dirdiff-test--put dir "new" "precious") t) nil
+            (funcall command)
+            (should (equal (car emrs-dirdiff-test--messages)
+                           (format "%s; skipped, %s (changed since the question); press g to compare again"
+                                   done path))))
+          (should (equal (emrs-dirdiff-test--names dir) '("new" "x"))))))))
+
+(ert-deftest emrs-dirdiff-test-kind-difference-changed-since ()
+  "A side of a kind difference that has become another kind is not deleted."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k/x" "dir")
+        (emrs-dirdiff-test--put b "k" "file")
+        (set-file-times (concat b "/k") '(1600000000 0)))
+    (with-current-buffer buffer
+      (delete-file (concat b "/k"))
+      (make-symbolic-link "elsewhere" (concat b "/k"))
+      (emrs-dirdiff-test--goto "k")
+      (emrs-dirdiff-test--answering t ?b
+        (emrs-dirdiff-delete)
+        (should (string-match-p "0 of 1 done; skipped, k (changed since the comparison)"
+                                (car emrs-dirdiff-test--messages))))
+      (should (file-symlink-p (concat b "/k"))))))
+
+(ert-deftest emrs-dirdiff-test-link-retargeted-since ()
+  "A link that points elsewhere since the comparison is not replaced or deleted."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (make-symbolic-link "one" (concat a "/l"))
+        (make-symbolic-link "two" (concat b "/l"))
+        (dolist (file (list (concat a "/l") (concat b "/l")))
+          (set-file-times file '(1600000000 0) 'nofollow)))
+    (with-current-buffer buffer
+      (make-symbolic-link "precious" (concat b "/l") t)
+      (emrs-dirdiff-test--goto "l")
+      (dolist (command (list #'emrs-dirdiff-copy-a-to-b #'emrs-dirdiff-delete))
+        (emrs-dirdiff-test--answering t ?b
+          (funcall command)
+          (should (string-search "skipped, l (changed since the comparison)"
+                                 (car emrs-dirdiff-test--messages)))))
+      (should (equal (file-symlink-p (concat b "/l")) "precious")))))
 
 ;;;; Entries of which one side is not known
 

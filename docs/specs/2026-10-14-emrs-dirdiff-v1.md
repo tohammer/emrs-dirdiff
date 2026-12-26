@@ -293,8 +293,10 @@ An action works only on what the comparison showed (ADR 0002):
   into place when it is complete. An entry that fails, or is stopped with
   `C-g`, leaves its target as it was (ADR 0005).
 - Before each operation, the entry on disk is checked against the
-  comparison: same kind on each side involved, and for files the same
-  size and modification time. Every component of the target's parent
+  comparison: same kind on each side involved, and for files, links and
+  kind differences the same size and modification time. What is deleted
+  must be as it was when the question was asked, a directory with
+  everything in it. Every component of the target's parent
   directory must be a real directory inside the root, not a symbolic
   link, and each root the same directory as at the last full comparison
   (not an empty mount point). A one-sided entry is deleted only when the
@@ -306,7 +308,9 @@ An action works only on what the comparison showed (ADR 0002):
 - Relative paths are joined to the root without `~` expansion.
 - The confirmation lists the operations (up to ten, then a count), names
   the direction or side, and states separately how many existing files
-  will be overwritten and how many entries replaced (deleted).
+  will be overwritten and how many entries replaced (deleted). For
+  directories to be deleted it counts the files on disk and names those
+  that the comparison did not show.
   One question for the whole action.
 - An action stops at the first error, reports how many operations were
   done, and rescans every affected path. `C-g` during an action reports

@@ -273,18 +273,24 @@ Each action asks once for the whole set. The question lists the
 operations (ten, then "and N more"), names the direction or the side, and
 says separately how many existing files will be overwritten and how many
 entries replaced, for example `Copy 4 entries A → B: 2 files overwritten,
-1 directory replaced (deleted)`. It is `yes-or-no-p` whenever
+1 directory replaced (deleted)`. For a directory that is deleted or
+replaced, it counts the files on disk and names those the comparison did
+not show, for example `build (A; 3 files in it not in the comparison)`:
+ignored and hidden files, those in `.git`, files added since, and
+everything in the directory of a kind difference. It is `yes-or-no-p` whenever
 anything is overwritten, replaced or deleted, else `y-or-n-p`.
 
 Before each operation the entry is checked on disk against the
-comparison: the same kind on each side involved and, for files, the same
-size and modification time (to the second). Every directory between the
+comparison: the same kind on each side involved and, for files, links and
+kind differences, the same size and modification time (to the second). What
+is deleted must also be as it was when the question was asked, with
+everything in it. Every directory between the
 root and the entry must be a real directory, not a symbolic link, so an
 operation never reaches outside the roots. The roots must still be the
 directories that were compared, not what is left after a disk was
 unmounted. Before an entry present on one side is deleted, the other side
 must be there without it. An entry that fails is skipped
-and reported as changed since the comparison; `g` brings the view up to
+and reported with the reason; `g` brings the view up to
 date. Relative paths are appended to the roots as they are, so an entry
 named `~` is not the home directory.
 
@@ -354,9 +360,6 @@ commands are in [`docs/benchmark.md`](docs/benchmark.md).
   the comparison listed; ignored and hidden files in it are never copied.
 - An entry changed on disk after the comparison is skipped by copy and
   delete until `g` compares again.
-- After an action, rescanning a single path does not always update the
-  "same" counts of its parent directories (a file that became identical
-  is not counted) until `g` compares everything again.
 - `.gitignore` files above the roots and `.git/info/exclude` are not
   applied. The global git excludes are matched relative to Emacs's current
   directory, so their anchored patterns can misfire.

@@ -84,14 +84,14 @@ changed when anything below differs, else comparing while running and not
 A subtree rescan rebuilds `--children` and `--counts` from the remaining
 items, keeps the rescanned path among its parent's children only when it
 is a directory present on both sides, and adjusts the ancestors' `done`
-counts by the difference of the subtree's new and old `:same`
+counts by the difference of the subtree's new and old `:same`; a single
+file counts 1 while it is identical, which the disk tells after a rescan
+that brought no item
 (`--rescan`). The results it replaces wait in `--replaced`;
 `emrs-dirdiff--model-restore` puts them back when it is stopped or fails.
 When it ends `done`, `emrs-dirdiff--rescan-ended` removes a path
 that came back with nothing from its parent's children, clears `--rescan`
-and forgets the parent's cached `:same` reply. A rescan of a single file
-does not adjust the ancestors' `done` counts; see the
-[backlog](../backlog.md) ("Same" counts).
+and forgets the parent's cached `:same` reply.
 
 ## Views and redraw
 
@@ -162,7 +162,15 @@ a real one, and `emrs-dirdiff--root-there-p` that the roots have the file
 identifiers recorded when the last full comparison started (`--root-ids`).
 For the deletion of a one-sided entry it checks the other side too: the
 root is there and the entry absent. An entry that fails is skipped and
-reported with the reason. `emrs-dirdiff--delete-refusal` refuses to delete
+reported with the reason.
+
+A `delete` and a `replace` carry `:seen`, what they delete as it is on disk
+when the question is asked (`emrs-dirdiff--seen`; for a directory a survey
+of everything in it). `emrs-dirdiff--unshown-files` compares its number of
+files with what the comparison showed (`:files` of a one-sided directory;
+for one on both sides its `done` count and the items below it), and the
+question names the rest. When the operation runs, `:seen` must still hold.
+`emrs-dirdiff--delete-refusal` refuses to delete
 an `error` entry and a directory with one below it; a directory read in
 part is told from one not read at all by its `done` item
 (`emrs-dirdiff--partial-dir-p`). Every
