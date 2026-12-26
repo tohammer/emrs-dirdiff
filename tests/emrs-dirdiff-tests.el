@@ -2358,6 +2358,41 @@ the trash under their own names; copies in the making do not."
           (should (equal (emrs-dirdiff-test--names trash) '("gone" "k" "l")))
           (should (equal (emrs-dirdiff-test--names b) '("bad" "k" "l"))))))))
 
+(ert-deftest emrs-dirdiff-test-trash-odd-names ()
+  "Entries with names that mean something to Emacs are replaced and trashed."
+  (emrs-dirdiff-test--with-trees (root a b buffer)
+      (dolist (name '("$HOME" "~"))
+        (emrs-dirdiff-test--put a name "file")
+        (emrs-dirdiff-test--put b (concat name "/inner") "old dir"))
+    ;; Never the real home directory, whatever the code makes of the names.
+    (let* ((home (concat root "/home"))
+           (process-environment (cons (concat "HOME=" home) process-environment))
+           (abbreviated-home-dir nil)
+           (trash (concat root "/trash")))
+      (make-directory home)
+      (with-current-buffer buffer
+        (dolist (name '("$HOME" "~")) (puthash name t emrs-dirdiff--marks))
+        (emrs-dirdiff-test--answering t nil
+          (let ((delete-by-moving-to-trash t) (trash-directory trash))
+            (emrs-dirdiff-copy-a-to-b))
+          (should-not emrs-dirdiff-test--warnings))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--names b) '("$HOME" "~")))
+        (should (equal (emrs-dirdiff-test--names trash) '("$HOME" "~")))
+        (should-not (emrs-dirdiff-test--names home))
+        (should (equal (emrs-dirdiff-test--read (concat b "/~")) "file"))))))
+
+(ert-deftest emrs-dirdiff-test-file-names-below-the-file-system-root ()
+  "An entry of / is not taken for a quoted or a remote file name."
+  (with-temp-buffer
+    (setq-local emrs-dirdiff--a "/")
+    (dolist (name '(":x" "ssh:host:x"))
+      (let ((file (emrs-dirdiff--file name 'a)))
+        (should-not (file-remote-p file))
+        (should (equal (file-name-unquote file t) (concat "/" name)))
+        (should (equal (file-name-nondirectory file) name))))
+    (should (equal (emrs-dirdiff--file "etc/a:b" 'a) "/etc/a:b"))))
+
 (defun emrs-dirdiff-test--with-failing-rename (dst function)
   "Call FUNCTION while the first `rename-file' onto DST signals an error."
   (let* ((failed nil)

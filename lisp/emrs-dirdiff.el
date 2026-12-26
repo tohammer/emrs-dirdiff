@@ -317,9 +317,11 @@ They run one at a time, each when the previous stream has ended.")
 (defun emrs-dirdiff--file (path side)
   "Return the absolute file name of the relative PATH on SIDE (`a' or `b').
 PATH is appended to the root as it is: `expand-file-name' would turn a
-top-level entry named ~ into the home directory."
-  (let ((root (emrs-dirdiff--root side)))
-    (if (equal path "") root (concat (file-name-as-directory root) path))))
+top-level entry named ~ into the home directory.  With the root /, a
+colon in the first name would make it a quoted or a remote file name."
+  (let* ((root (emrs-dirdiff--root side))
+         (file (if (equal path "") root (concat (file-name-as-directory root) path))))
+    (if (string-match-p "\\`/[^/]*:" file) (concat "/:" file) file)))
 
 ;;;; Model
 
@@ -2215,7 +2217,8 @@ cannot be put in place, or DST cannot go to the trash, DST stays."
          (dir (and trash (make-temp-file
                           (concat (file-name-directory dst) ".emrs-dirdiff-") t)))
          (old (if dir
-                  (expand-file-name (file-name-nondirectory dst) dir)
+                  ;; Not `expand-file-name', see `emrs-dirdiff--file'.
+                  (concat (file-name-as-directory dir) (file-name-nondirectory dst))
                 (emrs-dirdiff--temporary-name dst))))
     (unwind-protect
         (progn
