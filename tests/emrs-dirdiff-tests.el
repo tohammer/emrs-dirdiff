@@ -2082,7 +2082,7 @@ copied with its modes, times and links."
         (set-file-modes (concat a "/new/sub/shared") #o666)
         (dolist (name '("run" "sub/shared" "zz" "sub"))
           (set-file-times (concat a "/new/" name) '(1600000000 0)))
-        (set-file-modes (concat a "/new/sub") #o2775))
+        (set-file-modes (concat a "/new/sub") #o750))
     (with-current-buffer buffer
       (emrs-dirdiff-test--goto "new")
       (emrs-dirdiff-test--answering t nil
