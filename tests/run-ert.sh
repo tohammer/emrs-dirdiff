@@ -15,8 +15,13 @@ if [ -n "${EMRS_MODULE_FILE:-}" ]; then
         echo "run-ert.sh: EMRS_MODULE_FILE not found: $EMRS_MODULE_FILE" >&2
         exit 1
     fi
+    target=${CARGO_TARGET_DIR:-$root/target}
 else
     cargo build
+    # Where Cargo put the module: CARGO_TARGET_DIR or its configuration may
+    # name another directory than target/.
+    target=$(cargo metadata --no-deps --format-version 1 |
+        sed -n 's|.*"target_directory":"\([^"]*\)".*|\1|p')
 fi
 if [ -n "${EMRS_EL_DIR:-}" ]; then
     emrs_el=$EMRS_EL_DIR
@@ -32,8 +37,8 @@ else
         exit 1
     fi
 fi
-out="$root/target/elisp"
-mkdir -p "$out"
+mkdir -p "$target/elisp"
+out=$(cd "$target/elisp" && pwd)
 # Test copies of the Lisp files; the module copied below to the same
 # directory is found on `load-path' by the installer, so it is the one
 # under test.  Old modules are removed too, so none from an earlier run
@@ -47,7 +52,7 @@ if [ -n "${EMRS_MODULE_FILE:-}" ]; then
     cp "$EMRS_MODULE_FILE" "$out/emrs-dirdiff-module.${EMRS_MODULE_FILE##*.}"
 else
     for ext in so dylib dll; do
-        for built in "target/debug/libemrs_dirdiff.$ext" "target/debug/emrs_dirdiff.$ext"; do
+        for built in "$target/debug/libemrs_dirdiff.$ext" "$target/debug/emrs_dirdiff.$ext"; do
             if [ -f "$built" ]; then
                 cp "$built" "$out/emrs-dirdiff-module.$ext"
             fi

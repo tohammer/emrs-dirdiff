@@ -50,6 +50,13 @@ a comparison of everything sets the summary and the elapsed time; a
 subtree rescan keeps those of the last full comparison, and the header
 says "Comparing PATH…" while it runs.
 
+`--incomplete` holds the paths whose comparison has not finished, `""` for
+all. `emrs-dirdiff--compare` and `emrs-dirdiff--rescan-paths` add a path,
+only an end `done` of it or of a directory above it takes it out, so a
+stop, a failure and a dropped queue leave it there. The state `done`
+belongs to the last stream alone: while a path remains, the header and the
+mode line say "incomplete" and no marks are pruned.
+
 `rescan` with a prefix argument is refused while a stream runs, since it
 would cancel that comparison part way (ADR 0003); plain `g` cancels and
 starts over.
@@ -77,12 +84,14 @@ changed when anything below differs, else comparing while running and not
 A subtree rescan rebuilds `--children` and `--counts` from the remaining
 items, keeps the rescanned path among its parent's children only when it
 is a directory present on both sides, and adjusts the ancestors' `done`
-counts by the difference of the subtree's new and old `:same`
-(`--rescan`). When it ends, `emrs-dirdiff--rescan-ended` removes a path
+counts by the difference of the subtree's new and old `:same`; a single
+file counts 1 while it is identical, which the disk tells after a rescan
+that brought no item
+(`--rescan`). The results it replaces wait in `--replaced`;
+`emrs-dirdiff--model-restore` puts them back when it is stopped or fails.
+When it ends `done`, `emrs-dirdiff--rescan-ended` removes a path
 that came back with nothing from its parent's children, clears `--rescan`
-and forgets the parent's cached `:same` reply. A rescan of a single file
-does not adjust the ancestors' `done` counts; see the
-[backlog](../backlog.md) ("Same" counts).
+and forgets the parent's cached `:same` reply.
 
 ## Views and redraw
 
@@ -94,8 +103,9 @@ and every window's point and start as (path, line, column) from the
 `emrs-dirdiff-path` property every line carries, erases the buffer,
 inserts the header and the body from the renderer of `emrs-dirdiff--view`
 (`emrs-dirdiff--renderers`), which fills `--line-index` (path to line
-start), and puts point back on the same path, else on its nearest visible
-ancestor. When the path is missing (after `g` cleared the model), the
+start), and puts point back on the same path, else on the next entry of
+the same directory (else the previous one), else on its nearest visible
+ancestor; in the section view on the same line number. When the path is missing (after `g` cleared the model), the
 wanted position is kept and tried again on later redraws while point has
 not moved. The timer-driven redraws skip a buffer no window shows and set
 `--dirty`; `emrs-dirdiff--on-shown`, in `window-buffer-change-functions`,
@@ -136,8 +146,7 @@ point, leaving out entries below another target and refusing unknown
 paths and entries still `comparing`. The action is planned from the model
 as a list of operations on single entries: `emrs-dirdiff--plan-copy` turns
 a one-sided entry into `new`, a changed file into `overwrite`, a changed
-link into `relink`, a kind difference into `replace` (target deleted, then
-source copied), and a directory present on both sides into the operations
+link into `relink`, a kind difference into `replace`, and a directory present on both sides into the operations
 for the differences listed below it, walking `--children`. Identical
 entries, target-only entries, `error` entries and special files are left
 out with a reason. `emrs-dirdiff--plan-delete` makes one `delete` per
@@ -149,14 +158,40 @@ Paths are joined to the roots by concatenation (`emrs-dirdiff--file`),
 never `expand-file-name`, which turns a top-level `~` into the home
 directory. Before each operation `emrs-dirdiff--op-problem` checks the
 entry on disk with `file-attributes` (which does not follow links) against
-the item, and `emrs-dirdiff--parents-real-p` checks that the root and
-every directory down to the entry are real directories. An entry that
-fails is skipped and reported "changed since the comparison". Every
+the item, `emrs-dirdiff--parents` that every directory down to the entry is
+a real one, and `emrs-dirdiff--root-there-p` that the roots have the file
+identifiers recorded when the last full comparison started (`--root-ids`).
+For the deletion of a one-sided entry it checks the other side too: the
+root is there and the entry absent. An entry that fails is skipped and
+reported with the reason.
+
+A `delete` and a `replace` carry `:seen`, what they delete as it is on disk
+when the question is asked (`emrs-dirdiff--seen`; for a directory a survey
+of everything in it). `emrs-dirdiff--unshown-files` compares its number of
+files with what the comparison showed (`:files` of a one-sided directory;
+for one on both sides its `done` count and the items below it), and the
+question names the rest. When the operation runs, `:seen` must still hold.
+`emrs-dirdiff--delete-refusal` refuses to delete
+an `error` entry and a directory with one below it; a directory read in
+part is told from one not read at all by its `done` item
+(`emrs-dirdiff--partial-dir-p`). Every
 deletion passes the TRASH argument, so `delete-by-moving-to-trash`
 applies. `emrs-dirdiff--perform` runs the operations in order; on the
 first error, or a quit, it stops and reports "N of M done", queues the
 rescan of every target an operation ran on and clears the mark of a target
 only when all its operations were done.
+
+`emrs-dirdiff--op-copy` makes every copy under a name from
+`emrs-dirdiff--temporary-name` in the target's directory, checks the
+operation again and renames the copy into place (ADR 0005).
+`emrs-dirdiff--copy-directory` copies entry by entry: `copy-directory` stops
+at a special file and takes the modes of new files from the umask.
+`emrs-dirdiff--perform` binds `inhibit-quit`; only the copying and deletions
+of their own bind it back to nil, so a quit cannot split the last step from
+its count. `emrs-dirdiff--put-in-place` swaps the entries of a `replace`.
+`emrs-dirdiff--discard` removes the copy after an error or a quit, without
+the trash. `emrs-dirdiff--check-deletable` refuses a directory that cannot
+be emptied before anything in it is deleted.
 
 ## Rescan queue
 

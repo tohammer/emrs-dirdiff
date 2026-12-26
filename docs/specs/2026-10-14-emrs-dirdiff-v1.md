@@ -217,7 +217,10 @@ roots, the counts per status (`12 changed · 3 only in A · 5 only in B · 847
 same (hidden)`) and, while running, the differences found so far, the
 elapsed time and a stop hint (the module sends no total and no running
 count of files, so there is no percentage). The mode line shows the comparison method, whether ignore files
-apply, and the time taken.
+apply, and the time taken. While any path has not been compared to the end
+(a stopped or failed comparison, rescans dropped by a stop), the header
+says "Incomplete" instead of claiming a complete result, also after a later
+rescan of another path has finished.
 
 The result model is a hash table from relative path to entry, filled from
 the stream batches. A directory's status is computed from its descendants:
@@ -279,7 +282,7 @@ and `I` for ignored files, where `i` alone toggles the ignore files.
 ### Actions
 
 Copying and deleting run in Elisp with Emacs's file functions
-(`copy-file`, `copy-directory`, `delete-file`, `delete-directory`), so
+(`copy-file`, `delete-file`, `delete-directory`), so
 `delete-by-moving-to-trash` applies and nothing needs a second
 implementation. A copy of a large directory blocks Emacs while it runs;
 moving copies into the module is out of scope for version 1.
@@ -295,20 +298,33 @@ An action works only on what the comparison showed (ADR 0002):
   only on the source side, kind clashes), never the directory as a whole.
   Ignored, hidden and identical files are not touched.
 - A one-sided entry is copied whole to the other side
-  (`copy-directory` into a path that does not exist yet). Symbolic links
-  are copied as links, never followed.
-- A kind clash at the target is replaced: the target is deleted (to the
-  trash when `delete-by-moving-to-trash` is set) and the source copied.
+  (into a path that does not exist yet), with modes and times. Symbolic
+  links are copied as links, never followed. Special files in it are left
+  out and reported.
+- A kind clash at the target is replaced: the source is copied, then the
+  target deleted (to the trash when `delete-by-moving-to-trash` is set).
+- Every copy is made under a temporary name beside the target and renamed
+  into place when it is complete. An entry that fails, or is stopped with
+  `C-g`, leaves its target as it was (ADR 0005).
 - Before each operation, the entry on disk is checked against the
-  comparison: same kind on each side involved, and for files the same
-  size and modification time. Every component of the target's parent
+  comparison: same kind on each side involved, and for files, links and
+  kind differences the same size and modification time. What is deleted
+  must be as it was when the question was asked, a directory with
+  everything in it. Every component of the target's parent
   directory must be a real directory inside the root, not a symbolic
-  link. An entry that fails a check is skipped and reported as changed
-  since the comparison.
+  link, and each root the same directory as at the last full comparison
+  (not an empty mount point). A one-sided entry is deleted only when the
+  other root is there and the entry is absent in it. An entry that fails a
+  check is skipped and reported with the reason.
+- A directory that was read only in part, or holds an entry that could not
+  be compared, is not deleted: what is unknown on one side may be the only
+  copy on the other.
 - Relative paths are joined to the root without `~` expansion.
 - The confirmation lists the operations (up to ten, then a count), names
   the direction or side, and states separately how many existing files
-  will be overwritten and how many entries replaced (deleted first).
+  will be overwritten and how many entries replaced (deleted). For
+  directories to be deleted it counts the files on disk and names those
+  that the comparison did not show.
   One question for the whole action.
 - An action stops at the first error, reports how many operations were
   done, and rescans every affected path. `C-g` during an action reports

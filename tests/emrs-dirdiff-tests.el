@@ -1230,7 +1230,7 @@ Prompts, messages and warnings are recorded in the variables above;
       (emrs-dirdiff-test--answering t nil
         (emrs-dirdiff-copy-a-to-b)
         (should (equal emrs-dirdiff-test--prompts
-                       '("Copy 1 entry A → B: 1 directory replaced (deleted first):\n  kindy (replace)\nProceed? "))))
+                       '("Copy 1 entry A → B: 1 directory replaced (deleted, with 1 file not in the comparison):\n  kindy (replace; 1 file in it not in the comparison)\nProceed? "))))
       (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
       (should (equal (emrs-dirdiff-test--read (expand-file-name "kindy" b)) "file"))
       (should-not (gethash "kindy" emrs-dirdiff--items)))))
@@ -1329,7 +1329,7 @@ Prompts, messages and warnings are recorded in the variables above;
       (puthash "only-a.txt" t emrs-dirdiff--marks)
       (unwind-protect
           (progn
-            (set-file-modes b #o555)
+            (set-file-modes (concat a "/only-a.txt") #o000)
             (emrs-dirdiff-test--answering t nil
               (emrs-dirdiff-copy-a-to-b)
               (should (= (length emrs-dirdiff-test--warnings) 1))
@@ -1344,9 +1344,8 @@ Prompts, messages and warnings are recorded in the variables above;
             (should-not (file-exists-p (expand-file-name "only-a.txt" b)))
             (should (equal (plist-get (gethash "only-a.txt" emrs-dirdiff--items) :status) "only-a"))
             (should (gethash "only-a.txt" emrs-dirdiff--marks))
-            (should-not (gethash "changed.txt" emrs-dirdiff--marks))
-            (ignore a))
-        (set-file-modes b #o755)))))
+            (should-not (gethash "changed.txt" emrs-dirdiff--marks)))
+        (set-file-modes (concat a "/only-a.txt") #o644)))))
 
 (ert-deftest emrs-dirdiff-test-rescan-queue ()
   "Rescans queue behind a running stream, covered paths merge, and run in turn."
@@ -1386,7 +1385,15 @@ BODY runs; everything is cleaned up."
              (should (eq (emrs-dirdiff-test--wait-done ,buffer) 'done))
              ,@body)
          (when (buffer-live-p ,buffer) (kill-buffer ,buffer))
-         (delete-directory ,root t)))))
+         (emrs-dirdiff-test--delete-tree ,root)))))
+
+(defun emrs-dirdiff-test--delete-tree (dir)
+  "Delete DIR, which a test made, also when parts of it are write-protected."
+  (set-file-modes dir #o700)
+  (dolist (file (directory-files dir t directory-files-no-dot-files-regexp))
+    (when (eq (car (file-attributes file)) t)
+      (emrs-dirdiff-test--delete-tree file)))
+  (delete-directory dir t))
 
 (defun emrs-dirdiff-test--names (dir)
   "The names in DIR other than . and .., sorted."
@@ -1447,7 +1454,7 @@ BODY runs; everything is cleaned up."
       (emrs-dirdiff-test--answering t nil
         (emrs-dirdiff-copy-a-to-b)
         (should (equal emrs-dirdiff-test--prompts
-                       '("Copy 1 entry A → B: 1 symbolic link replaced (deleted first):\n  sub/d (replace)\nProceed? "))))
+                       '("Copy 1 entry A → B: 1 symbolic link replaced (deleted):\n  sub/d (replace)\nProceed? "))))
       (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
       (should (equal (emrs-dirdiff-test--names (concat root "/outside")) '("keep")))
       (should-not (file-symlink-p (concat b "/sub/d")))
@@ -1491,7 +1498,7 @@ nested kind difference is replaced."
       (emrs-dirdiff-test--answering t nil
         (emrs-dirdiff-copy-a-to-b)
         (should (equal emrs-dirdiff-test--prompts
-                       '("Copy 3 entries A → B: 1 file overwritten, 1 directory replaced (deleted first):\n  top/deep/x (overwrite)\n  top/k (replace)\n  top/new (new)\nProceed? ")))
+                       '("Copy 3 entries A → B: 1 file overwritten, 1 directory replaced (deleted, with 1 file not in the comparison):\n  top/deep/x (overwrite)\n  top/k (replace; 1 file in it not in the comparison)\n  top/new (new)\nProceed? ")))
         (should (member "Copy A → B: 3 of 3 done" emrs-dirdiff-test--messages)))
       (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
       (should (equal (emrs-dirdiff-test--read (concat b "/top/a.log")) "from b"))
@@ -1652,6 +1659,574 @@ differences are copied; one whose listing failed as a whole does not expand."
       (should (member "Nothing to copy A → B: bad (could not be compared)"
                       emrs-dirdiff-test--messages)))))
 
+;;;; Point after an action
+
+(ert-deftest emrs-dirdiff-test-point-after-action ()
+  "When the entry at point is gone after an action, point goes to the next
+one beside it, else to the previous one, and to the directory only when
+nothing is left in it."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (dolist (name '("d/one" "d/three" "d/two" "e/x" "z"))
+          (emrs-dirdiff-test--put a name "a"))
+        (dolist (name '("d/same" "e/same"))
+          (emrs-dirdiff-test--put a name "s")
+          (emrs-dirdiff-test--put b name "s")))
+    (with-current-buffer buffer
+      (emrs-dirdiff-test--goto "d/three")
+      (dolist (next '("d/two" "d/one" "e"))
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-delete))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff--path-at-point) next)))
+      (should (equal (emrs-dirdiff-test--names (concat a "/d")) '("same")))
+      ;; A folded directory hides its entries: point goes to it.
+      (emrs-dirdiff-test--goto "e/x")
+      (emrs-dirdiff-toggle-fold-all)
+      (should (equal (emrs-dirdiff--path-at-point) "e")))))
+
+;;;; What an action deletes without having shown it
+
+(ert-deftest emrs-dirdiff-test-delete-names-unshown-files ()
+  "The question counts the files in a directory the comparison did not show."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a ".ignore" "*.log\n")
+        (emrs-dirdiff-test--put b ".ignore" "*.log\n")
+        (emrs-dirdiff-test--put a "one/x.log" "ignored")
+        (emrs-dirdiff-test--put a "one/.git/config" "skipped")
+        (emrs-dirdiff-test--put a "both/same" "s")
+        (emrs-dirdiff-test--put b "both/same" "s")
+        (emrs-dirdiff-test--put a "both/changed" "1")
+        (emrs-dirdiff-test--put b "both/changed" "22")
+        (emrs-dirdiff-test--put a "both/sub/only" "o")
+        (emrs-dirdiff-test--put a "both/k/x" "dir")
+        (emrs-dirdiff-test--put b "both/k" "file")
+        (emrs-dirdiff-test--put b "both/only-b" "b")
+        (emrs-dirdiff-test--put b "both/y.log" "ignored"))
+    (with-current-buffer buffer
+      (cl-flet ((question (path side)
+                  (emrs-dirdiff-test--goto path)
+                  (emrs-dirdiff-test--answering nil side
+                    (emrs-dirdiff-delete)
+                    (car emrs-dirdiff-test--prompts))))
+        ;; The row says "0 files".
+        (should (eql (plist-get (gethash "one" emrs-dirdiff--items) :files) 0))
+        (should (equal (question "one" nil)
+                       "Delete 1 entry (1 in A), 1 directory with everything in it, 2 files not in the comparison:\n  one (A; 2 files in it not in the comparison)\nProceed? "))
+        ;; Added since the comparison.
+        (emrs-dirdiff-test--put a "one/new" "n")
+        (should (string-match-p "one (A; 3 files in it" (question "one" nil)))
+        ;; The contents of the directory of a kind difference were not listed.
+        (should (string-match-p "both (A; 1 file in it" (question "both" ?a)))
+        (should (string-match-p "both (B; 1 file in it" (question "both" ?b)))
+        (delete-file (concat b "/both/y.log"))
+        (should (equal (question "both" ?b)
+                       "Delete 1 entry (1 in B), 1 directory with everything in it:\n  both (B)\nProceed? "))))))
+
+(ert-deftest emrs-dirdiff-test-unshown-files-after-single-rescans ()
+  "Rescans of single entries keep the counts right that the question uses."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (dolist (name '("d/one" "d/two" "d/three"))
+        (emrs-dirdiff-test--put a name "same")
+        (emrs-dirdiff-test--put b name (if (equal name "d/one") "different" "same")))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (should (emrs-dirdiff-test--wait
+               (lambda () (eq (car (gethash "d" emrs-dirdiff--same)) 'done))))
+      (cl-flet ((question ()
+                  (emrs-dirdiff-test--goto "d")
+                  (emrs-dirdiff-test--answering nil ?b
+                    (emrs-dirdiff-delete)
+                    (car emrs-dirdiff-test--prompts))))
+        ;; d/one becomes identical.
+        (emrs-dirdiff-test--goto "d/one")
+        (emrs-dirdiff-test--answering t nil (emrs-dirdiff-copy-a-to-b))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (eql (gethash "d" emrs-dirdiff--done) 3))
+        (should (string-search "\n  d (B)\n" (question)))
+        ;; d/two exists only in B now; an ignored file is not hidden by that.
+        (delete-file (concat a "/d/two"))
+        (emrs-dirdiff--rescan-paths '("d/two"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (eql (gethash "d" emrs-dirdiff--done) 2))
+        (should (eql (gethash "" emrs-dirdiff--done) 2))
+        (emrs-dirdiff-test--put b "d/.git/x" "skipped")
+        (should (string-search "\n  d (B; 1 file in it not in the comparison)\n" (question)))))))
+
+(ert-deftest emrs-dirdiff-test-target-changed-during-question ()
+  "What was added or changed while the question was open is not deleted."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "one/sub/x" "x")
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/sub/x" "x"))
+    (with-current-buffer buffer
+      (dolist (case (list (list "one" #'emrs-dirdiff-delete
+                                (concat a "/one/sub") "Delete: 0 of 1 done")
+                          (list "k" #'emrs-dirdiff-copy-a-to-b
+                                (concat b "/k/sub") "Copy A → B: 0 of 1 done")))
+        (pcase-let ((`(,path ,command ,dir ,done) case))
+          (emrs-dirdiff-test--goto path)
+          (emrs-dirdiff-test--answering
+              (progn (emrs-dirdiff-test--put dir "new" "precious") t) nil
+            (funcall command)
+            (should (equal (car emrs-dirdiff-test--messages)
+                           (format "%s; skipped, %s (changed since the question); press g to compare again"
+                                   done path))))
+          (should (equal (emrs-dirdiff-test--names dir) '("new" "x"))))))))
+
+(ert-deftest emrs-dirdiff-test-kind-difference-changed-since ()
+  "A side of a kind difference that has become another kind is not deleted."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k/x" "dir")
+        (emrs-dirdiff-test--put b "k" "file")
+        (set-file-times (concat b "/k") '(1600000000 0)))
+    (with-current-buffer buffer
+      (delete-file (concat b "/k"))
+      (make-symbolic-link "elsewhere" (concat b "/k"))
+      (emrs-dirdiff-test--goto "k")
+      (emrs-dirdiff-test--answering t ?b
+        (emrs-dirdiff-delete)
+        (should (string-match-p "0 of 1 done; skipped, k (changed since the comparison)"
+                                (car emrs-dirdiff-test--messages))))
+      (should (file-symlink-p (concat b "/k"))))))
+
+(ert-deftest emrs-dirdiff-test-link-retargeted-since ()
+  "A link that points elsewhere since the comparison is not replaced or deleted."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (make-symbolic-link "one" (concat a "/l"))
+        (make-symbolic-link "two" (concat b "/l"))
+        (dolist (file (list (concat a "/l") (concat b "/l")))
+          (set-file-times file '(1600000000 0) 'nofollow)))
+    (with-current-buffer buffer
+      (make-symbolic-link "precious" (concat b "/l") t)
+      (emrs-dirdiff-test--goto "l")
+      (dolist (command (list #'emrs-dirdiff-copy-a-to-b #'emrs-dirdiff-delete))
+        (emrs-dirdiff-test--answering t ?b
+          (funcall command)
+          (should (string-search "skipped, l (changed since the comparison)"
+                                 (car emrs-dirdiff-test--messages)))))
+      (should (equal (file-symlink-p (concat b "/l")) "precious")))))
+
+;;;; Entries of which one side is not known
+
+(defun emrs-dirdiff-test--delete-skipped-p (path)
+  "Ask to delete PATH; non-nil when it was skipped and compare again advised."
+  (puthash path t emrs-dirdiff--marks)
+  (emrs-dirdiff-test--answering t ?a
+    (emrs-dirdiff-delete)
+    (clrhash emrs-dirdiff--marks)
+    (seq-some (lambda (m)
+                (string-match-p (format "\\`Delete: 0 of 1 done; skipped, %s (.*); press g" path) m))
+              emrs-dirdiff-test--messages)))
+
+(ert-deftest emrs-dirdiff-test-delete-needs-the-other-side ()
+  "A one-sided entry is deleted only when the other side is there without it."
+  (emrs-dirdiff-test--with-trees (root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "x" "only copy")
+        (emrs-dirdiff-test--put a "sub/y" "only copy")
+        (emrs-dirdiff-test--put a "sub/same" "s")
+        (emrs-dirdiff-test--put b "sub/same" "s"))
+    (with-current-buffer buffer
+      ;; It has appeared there.
+      (emrs-dirdiff-test--put b "x" "other")
+      (should (emrs-dirdiff-test--delete-skipped-p "x"))
+      (delete-file (concat b "/x"))
+      ;; Its directory there cannot be read.
+      (unless (zerop (user-uid))
+        (set-file-modes (concat b "/sub") #o000)
+        (should (emrs-dirdiff-test--delete-skipped-p "sub/y"))
+        (set-file-modes (concat b "/sub") #o755))
+      ;; Its directory there became a link.
+      (rename-file (concat b "/sub") (concat root "/moved"))
+      (make-symbolic-link (concat root "/moved") (concat b "/sub"))
+      (should (emrs-dirdiff-test--delete-skipped-p "sub/y"))
+      (delete-file (concat b "/sub"))
+      (rename-file (concat root "/moved") (concat b "/sub"))
+      ;; The root is gone, is a file, or is another directory: what an
+      ;; unmounted disk leaves.
+      (rename-file b (concat root "/unmounted"))
+      (should (emrs-dirdiff-test--delete-skipped-p "x"))
+      (emrs-dirdiff-test--put root "b" "file")
+      (should (emrs-dirdiff-test--delete-skipped-p "x"))
+      (delete-file b)
+      (make-directory b)
+      (should (emrs-dirdiff-test--delete-skipped-p "x"))
+      (delete-directory b)
+      (rename-file (concat root "/unmounted") b)
+      (should (file-exists-p (concat a "/x")))
+      (should (file-exists-p (concat a "/sub/y")))
+      ;; Everything is as the comparison saw it.
+      (should-not (emrs-dirdiff-test--delete-skipped-p "x"))
+      (should-not (file-exists-p (concat a "/x"))))))
+
+(ert-deftest emrs-dirdiff-test-rescan-with-root-gone-deletes-nothing ()
+  "An entry compared again while a root is gone cannot be deleted."
+  (emrs-dirdiff-test--with-fixture (root a b buffer)
+    (rename-file b (concat root "/unmounted"))
+    (with-current-buffer buffer
+      (emrs-dirdiff--rescan-paths '("changed.txt"))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (puthash "changed.txt" t emrs-dirdiff--marks)
+      (emrs-dirdiff-test--answering t ?a
+        (emrs-dirdiff-delete))
+      (should (file-exists-p (concat a "/changed.txt"))))))
+
+(ert-deftest emrs-dirdiff-test-unread-directory-refused ()
+  "A directory whose listing failed as a whole is not taken for one read in
+part because an entry below it was compared again."
+  (with-temp-buffer
+    (emrs-dirdiff-mode)
+    (setq emrs-dirdiff--a "/nonexistent/emrs-dirdiff/a/"
+          emrs-dirdiff--b "/nonexistent/emrs-dirdiff/b/"
+          emrs-dirdiff--state 'done)
+    (dolist (item '((:path "bad" :kind "dir" :status "error"
+                     :a (:size 0 :mtime 1.0) :b (:size 0 :mtime 1.0)
+                     :message "Permission denied")
+                    (:path "" :kind "dir" :status "done" :same 0)
+                    (:path "bad/x" :kind "file" :status "changed"
+                     :a (:size 1 :mtime 1.0) :b (:size 2 :mtime 1.0))))
+      (emrs-dirdiff--model-add item))
+    (emrs-dirdiff--redraw)
+    (emrs-dirdiff-test--goto "bad")
+    (emrs-dirdiff-test--answering nil ?a
+      (emrs-dirdiff-delete)
+      (should-not emrs-dirdiff-test--prompts)
+      (should (equal emrs-dirdiff-test--messages
+                     '("Nothing to delete: bad (could not be compared)"))))
+    (emrs-dirdiff-test--answering nil ?a
+      (emrs-dirdiff-copy-a-to-b)
+      (should-not emrs-dirdiff-test--prompts)
+      (should (equal emrs-dirdiff-test--messages
+                     '("Nothing to copy A → B: bad (could not be compared)"))))))
+
+(ert-deftest emrs-dirdiff-test-delete-refuses-partly-known-directory ()
+  "A directory is not deleted when something in it could not be compared.
+The items are those of a listing that broke off."
+  (with-temp-buffer
+    (emrs-dirdiff-mode)
+    (setq emrs-dirdiff--a "/nonexistent/emrs-dirdiff/a/"
+          emrs-dirdiff--b "/nonexistent/emrs-dirdiff/b/"
+          emrs-dirdiff--state 'done)
+    (dolist (item '((:path "top/sub" :kind "dir" :status "error"
+                     :a (:size 0 :mtime 1.0) :b (:size 0 :mtime 1.0)
+                     :message "some entries could not be read: I/O error")
+                    (:path "top/sub/dir" :status "error" :a (:size 0 :mtime 1.0)
+                     :message "cannot tell whether it is in B: I/O error")
+                    (:path "top/sub/x" :kind "file" :status "changed"
+                     :a (:size 1 :mtime 1.0) :b (:size 2 :mtime 1.0))
+                    (:path "top/sub" :kind "dir" :status "done" :same 0)
+                    (:path "top" :kind "dir" :status "done" :same 0)
+                    (:path "" :kind "dir" :status "done" :same 0)))
+      (emrs-dirdiff--model-add item))
+    (emrs-dirdiff--redraw)
+    (should (equal (emrs-dirdiff-test--body (current-buffer))
+                   '("M  ▾ top/                   1 changed, 2 errors"
+                     "!    ▾ sub/                 some entries could not be read: I/O error"
+                     "!        dir                cannot tell whether it is in B: I/O error"
+                     "M        x                  1 → 2")))
+    (pcase-dolist (`(,path . ,reason)
+                   '(("top/sub" . "it could be read only in part")
+                     ("top/sub/dir" . "could not be compared")
+                     ("top" . "top/sub in it could not be compared")))
+      (emrs-dirdiff-test--goto path)
+      (emrs-dirdiff-test--answering nil ?a
+        (emrs-dirdiff-delete)
+        (should-not emrs-dirdiff-test--prompts)
+        (should (equal emrs-dirdiff-test--messages
+                       (list (format "Nothing to delete: %s (%s)" path reason))))))
+    ;; What was compared in it can be copied; the rest is named.
+    (emrs-dirdiff-test--goto "top")
+    (emrs-dirdiff-test--answering nil nil
+      (emrs-dirdiff-copy-a-to-b)
+      (should (equal emrs-dirdiff-test--prompts
+                     '("Copy 1 entry A → B: 1 file overwritten:\n  top/sub/x (overwrite)\nLeft out: top/sub (some entries could not be read: I/O error), top/sub/dir (could not be compared)\nProceed? "))))))
+
+;;;; Copies are made beside the target, then put in its place
+
+(defun emrs-dirdiff-test--tree-state (dir)
+  "Everything in DIR: (NAME KIND SIZE MTIME MODES CONTENTS) by relative name.
+Two equal states mean that DIR was left as it was."
+  (mapcar (lambda (file)
+            (let ((attrs (file-attributes file)))
+              (list (file-relative-name file dir)
+                    (car attrs)
+                    (file-attribute-modification-time attrs)
+                    (file-attribute-modes attrs)
+                    (and (file-regular-p file) (not (car attrs))
+                         (emrs-dirdiff-test--read file)))))
+          (sort (directory-files-recursively dir "" t) #'string<)))
+
+(defmacro emrs-dirdiff-test--quitting-after (n &rest body)
+  "Run BODY; the user presses \\`C-g' when `copy-file' ran N times.
+The copies are made for real, and Emacs itself raises the quit, at the
+next point where it looks for one.  Return `quit' when BODY was quit."
+  (declare (indent 1))
+  `(let* ((copies 0)
+          (press (lambda (&rest _)
+                   (when (= (cl-incf copies) ,n) (setq quit-flag t)))))
+     (unwind-protect
+         (condition-case nil
+             (progn (advice-add 'copy-file :after press)
+                    ,@body)
+           (quit 'quit))
+       (advice-remove 'copy-file press))))
+
+(ert-deftest emrs-dirdiff-test-replace-fails-target-stays ()
+  "A replacement whose source cannot be read leaves the target as it was."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/inner/deep" "precious")
+        (emrs-dirdiff-test--put a "d/one" "1")
+        (emrs-dirdiff-test--put a "d/two" "2")
+        (emrs-dirdiff-test--put b "d" "precious too"))
+    (let ((before (emrs-dirdiff-test--tree-state b)))
+      (set-file-modes (concat a "/k") #o000)
+      (set-file-modes (concat a "/d/two") #o000)
+      (with-current-buffer buffer
+        (dolist (path '("k" "d"))
+          (emrs-dirdiff-test--goto path)
+          (emrs-dirdiff-test--answering t nil
+            (emrs-dirdiff-copy-a-to-b)
+            (should (string-match-p (format "\\`Copy A → B failed on %s: .*; 0 of 1 done\\'" path)
+                                    (cadr (car emrs-dirdiff-test--warnings)))))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (equal (emrs-dirdiff-test--tree-state b) before)))))))
+
+(ert-deftest emrs-dirdiff-test-quit-during-copy-leaves-targets ()
+  "`C-g' during a copy leaves the target as it was and nothing beside it."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k/one" "1")
+        (emrs-dirdiff-test--put a "k/sub/two" "2")
+        (emrs-dirdiff-test--put a "k/sub/three" "3")
+        (emrs-dirdiff-test--put b "k" "precious")
+        (emrs-dirdiff-test--put a "f" "new contents")
+        (emrs-dirdiff-test--put b "f" "old")
+        (emrs-dirdiff-test--put a "n/one" "1")
+        (emrs-dirdiff-test--put a "n/two" "2")
+        ;; Not writable: clearing it up needs more than a plain delete.
+        (set-file-modes (concat a "/k/sub") #o555))
+    (let ((before (emrs-dirdiff-test--tree-state b)))
+      (with-current-buffer buffer
+        (pcase-dolist (`(,path . ,copies) '(("k" . 3) ("f" . 1) ("n" . 1)))
+          (emrs-dirdiff-test--goto path)
+          (emrs-dirdiff-test--answering t nil
+            (should (eq (emrs-dirdiff-test--quitting-after copies
+                          (emrs-dirdiff-copy-a-to-b))
+                        'quit))
+            (should (member "Copy A → B interrupted: 0 of 1 done" emrs-dirdiff-test--messages))
+            (should-not emrs-dirdiff-test--warnings))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (equal (emrs-dirdiff-test--tree-state b) before)))))))
+
+(ert-deftest emrs-dirdiff-test-quit-while-replacing-finishes-the-entry ()
+  "`C-g' while a finished copy is put in place waits until that is done."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (dolist (name '("k1" "k2"))
+        (emrs-dirdiff-test--put a name "file")
+        (emrs-dirdiff-test--put b (concat name "/inner") "dir"))
+    (with-current-buffer buffer
+      (dolist (path '("k1" "k2")) (puthash path t emrs-dirdiff--marks))
+      (let ((press (lambda (&rest _) (setq quit-flag t))))
+        (emrs-dirdiff-test--answering t nil
+          (unwind-protect
+              (should (eq (condition-case nil
+                              (progn (advice-add 'rename-file :after press)
+                                     (emrs-dirdiff-copy-a-to-b))
+                            (quit 'quit))
+                          'quit))
+            (advice-remove 'rename-file press))
+          (should (member "Copy A → B interrupted: 1 of 2 done" emrs-dirdiff-test--messages))))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (should (equal (emrs-dirdiff-test--names b) '("k1" "k2")))
+      (should (equal (emrs-dirdiff-test--read (concat b "/k1")) "file"))
+      (should (equal (emrs-dirdiff-test--read (concat b "/k2/inner")) "dir")))))
+
+(ert-deftest emrs-dirdiff-test-failed-copy-of-directory-leaves-nothing ()
+  "An unreadable file in a one-sided directory: no half copy stays behind."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "new/a" "1")
+        (emrs-dirdiff-test--put a "new/sub/b" "2")
+        (emrs-dirdiff-test--put a "new/z" "3")
+        (set-file-modes (concat a "/new/sub") #o555)
+        (set-file-modes (concat a "/new/z") #o000))
+    (with-current-buffer buffer
+      (emrs-dirdiff-test--goto "new")
+      (emrs-dirdiff-test--answering t nil
+        (emrs-dirdiff-copy-a-to-b)
+        (should (= (length emrs-dirdiff-test--warnings) 1)))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (should-not (emrs-dirdiff-test--names b)))))
+
+(ert-deftest emrs-dirdiff-test-copy-directory-skips-special-files ()
+  "A FIFO in a one-sided directory is left out and named; the rest is
+copied with its modes, times and links."
+  (skip-unless (executable-find "mkfifo"))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "new/run" "#!/bin/sh\n")
+        (emrs-dirdiff-test--put a "new/sub/shared" "s")
+        (emrs-dirdiff-test--put a "new/zz" "z")
+        (make-symbolic-link "../nowhere" (concat a "/new/link"))
+        (should (zerop (call-process "mkfifo" nil nil nil (concat a "/new/sub/pipe"))))
+        (set-file-modes (concat a "/new/run") #o775)
+        (set-file-modes (concat a "/new/sub/shared") #o666)
+        (dolist (name '("run" "sub/shared" "zz" "sub"))
+          (set-file-times (concat a "/new/" name) '(1600000000 0)))
+        (set-file-modes (concat a "/new/sub") #o750))
+    (with-current-buffer buffer
+      (emrs-dirdiff-test--goto "new")
+      (emrs-dirdiff-test--answering t nil
+        ;; The modes must not depend on the umask.
+        (with-file-modes #o700
+          (emrs-dirdiff-copy-a-to-b))
+        (should-not emrs-dirdiff-test--warnings)
+        (should (equal emrs-dirdiff-test--messages
+                       '("Copy A → B: 1 of 1 done; left out, new/sub/pipe (a special file)"))))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (should (equal (emrs-dirdiff-test--names b) '("new")))
+      (should (equal (emrs-dirdiff-test--names (concat b "/new")) '("link" "run" "sub" "zz")))
+      (should (equal (emrs-dirdiff-test--names (concat b "/new/sub")) '("shared")))
+      (should (equal (file-symlink-p (concat b "/new/link")) "../nowhere"))
+      (dolist (name '("run" "sub" "sub/shared" "zz"))
+        (let ((from (file-attributes (concat a "/new/" name)))
+              (to (file-attributes (concat b "/new/" name))))
+          (should (equal (file-attribute-modes to) (file-attribute-modes from)))
+          (should (time-equal-p (file-attribute-modification-time to)
+                                (file-attribute-modification-time from)))))
+      ;; What was left out shows as the only difference.
+      (should (equal (hash-table-keys emrs-dirdiff--items) '("new/sub/pipe"))))))
+
+(ert-deftest emrs-dirdiff-test-overwrite-leaves-hard-links ()
+  "Overwriting a file does not change other hard links to the old one."
+  (emrs-dirdiff-test--with-trees (root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "f" "from a, longer")
+        (set-file-modes (concat a "/f") #o750)
+        (set-file-times (concat a "/f") '(1600000000 0))
+        (emrs-dirdiff-test--put root "backup/f" "from b")
+        (add-name-to-file (concat root "/backup/f") (concat b "/f")))
+    (with-current-buffer buffer
+      (emrs-dirdiff-test--goto "f")
+      (emrs-dirdiff-test--answering t nil
+        (emrs-dirdiff-copy-a-to-b)
+        (should (member "Copy A → B: 1 of 1 done" emrs-dirdiff-test--messages)))
+      (should (equal (emrs-dirdiff-test--read (concat root "/backup/f")) "from b"))
+      (should (equal (emrs-dirdiff-test--read (concat b "/f")) "from a, longer"))
+      ;; Mode bits and time are those of the source, as `copy-file' keeps them.
+      (should (= (file-modes (concat b "/f")) #o750))
+      (should (time-equal-p (file-attribute-modification-time (file-attributes (concat b "/f")))
+                            '(1600000000 0)))
+      (should (equal (emrs-dirdiff-test--names b) '("f"))))))
+
+(ert-deftest emrs-dirdiff-test-overwrite-keeps-group ()
+  "An overwritten file keeps its group, as when it was written in place."
+  (let* ((gid-of (lambda (file) (file-attribute-group-id (file-attributes file 'integer))))
+         (other (car (remove (group-gid)
+                             (mapcar #'string-to-number
+                                     (split-string (shell-command-to-string "id -G")))))))
+    (skip-unless other)
+    (emrs-dirdiff-test--with-trees (_root a b buffer)
+        (progn
+          (emrs-dirdiff-test--put a "f" "from a, longer")
+          (set-file-modes (concat a "/f") #o640)
+          (emrs-dirdiff-test--put b "f" "from b")
+          (should (zerop (call-process "chgrp" nil nil nil (number-to-string other)
+                                       (concat b "/f")))))
+      (with-current-buffer buffer
+        (emrs-dirdiff-test--goto "f")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-copy-a-to-b)
+          (should-not emrs-dirdiff-test--warnings))
+        (should (equal (emrs-dirdiff-test--read (concat b "/f")) "from a, longer"))
+        (should (= (funcall gid-of (concat b "/f")) other))
+        (should (= (file-modes (concat b "/f")) #o640))
+        (should (equal (emrs-dirdiff-test--names b) '("f")))))))
+
+(ert-deftest emrs-dirdiff-test-overwrite-respects-read-only ()
+  "A write-protected target file is still not overwritten."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "f" "from a, longer")
+        (emrs-dirdiff-test--put b "f" "from b")
+        (set-file-modes (concat b "/f") #o444))
+    (with-current-buffer buffer
+      (emrs-dirdiff-test--goto "f")
+      (emrs-dirdiff-test--answering t nil
+        (emrs-dirdiff-copy-a-to-b)
+        (should (= (length emrs-dirdiff-test--warnings) 1)))
+      (should (equal (emrs-dirdiff-test--read (concat b "/f")) "from b"))
+      (should (equal (emrs-dirdiff-test--names b) '("f"))))))
+
+(ert-deftest emrs-dirdiff-test-replace-undeletable-target-stays ()
+  "A directory that cannot be deleted whole is not replaced, and stays whole."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/a" "precious")
+        (emrs-dirdiff-test--put b "k/locked/f" "precious")
+        (set-file-modes (concat b "/k/locked") #o555))
+    (let ((before (emrs-dirdiff-test--tree-state b)))
+      (with-current-buffer buffer
+        (emrs-dirdiff-test--goto "k")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-copy-a-to-b)
+          (should (string-match-p "k/locked" (cadr (car emrs-dirdiff-test--warnings)))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--tree-state b) before))))))
+
+(ert-deftest emrs-dirdiff-test-trash ()
+  "With `delete-by-moving-to-trash', replaced and deleted entries go to
+the trash under their own names; copies in the making do not."
+  (emrs-dirdiff-test--with-trees (root a b buffer)
+      (progn
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/inner" "old dir")
+        (emrs-dirdiff-test--put a "l/new" "dir")
+        (emrs-dirdiff-test--put b "l" "old file")
+        (emrs-dirdiff-test--put b "gone/x" "x")
+        (emrs-dirdiff-test--put a "bad" "unreadable")
+        (emrs-dirdiff-test--put b "bad/inner" "stays"))
+    (let ((trash (concat root "/trash")))
+      (with-current-buffer buffer
+        (dolist (path '("k" "l")) (puthash path t emrs-dirdiff--marks))
+        (emrs-dirdiff-test--answering t nil
+          (let ((delete-by-moving-to-trash t) (trash-directory trash))
+            (emrs-dirdiff-copy-a-to-b)))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--read (concat b "/k")) "file"))
+        (should (equal (emrs-dirdiff-test--read (concat b "/l/new")) "dir"))
+        (should (equal (emrs-dirdiff-test--names trash) '("k" "l")))
+        (should (equal (emrs-dirdiff-test--read (concat trash "/k/inner")) "old dir"))
+        (should (equal (emrs-dirdiff-test--read (concat trash "/l")) "old file"))
+        (emrs-dirdiff-test--goto "gone")
+        (emrs-dirdiff-test--answering t nil
+          (let ((delete-by-moving-to-trash t) (trash-directory trash))
+            (emrs-dirdiff-delete)))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--names trash) '("gone" "k" "l")))
+        ;; A copy that fails puts nothing in the trash.
+        (unless (zerop (user-uid))
+          (set-file-modes (concat a "/bad") #o000)
+          (emrs-dirdiff-test--goto "bad")
+          (emrs-dirdiff-test--answering t nil
+            (let ((delete-by-moving-to-trash t) (trash-directory trash))
+              (emrs-dirdiff-copy-a-to-b)
+              (should emrs-dirdiff-test--warnings)))
+          (should (equal (emrs-dirdiff-test--names trash) '("gone" "k" "l")))
+          (should (equal (emrs-dirdiff-test--names b) '("bad" "k" "l"))))))))
+
 ;;;; Rescans, stopping and hidden buffers
 
 (ert-deftest emrs-dirdiff-test-rescan-of-vanished-path ()
@@ -1706,6 +2281,75 @@ behind; the parent's identical entries are fetched afresh after it."
           (should-not emrs-dirdiff--stream))
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-directory root t))))
+
+(ert-deftest emrs-dirdiff-test-rescan-after-stop-stays-incomplete ()
+  "After a stopped comparison a finished rescan of one entry does not make
+the header claim a complete result; only `g' does."
+  (let* ((root (make-temp-file "emrs-dirdiff-inc" t))
+         (dirs (emrs-dirdiff-test--fixture root))
+         (buffer (emrs-dirdiff--open (car dirs) (cdr dirs))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (emrs-dirdiff-stop)
+          (should (eq emrs-dirdiff--state 'stopped))
+          (puthash "only-a.txt" t emrs-dirdiff--marks)
+          (emrs-dirdiff--rescan-paths '("same.txt"))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (equal (emrs-dirdiff-test--header buffer)
+                         "Incomplete · 0 differences so far   g to compare again"))
+          (should (string-suffix-p " · incomplete" mode-line-process))
+          ;; What was not reached is not gone.
+          (should (gethash "only-a.txt" emrs-dirdiff--marks))
+          (emrs-dirdiff--rescan-paths '("changed.txt"))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (equal (emrs-dirdiff-test--header buffer)
+                         "Incomplete · 1 difference so far · 1 changed   g to compare again"))
+          (emrs-dirdiff-rescan)
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (should (equal (emrs-dirdiff-test--header buffer)
+                         "2 changed · 1 only in A · 1 only in B · 1 kind differs · 3 same (hidden)"))
+          (should-not (string-match-p "incomplete" mode-line-process)))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-directory root t))))
+
+(ert-deftest emrs-dirdiff-test-stopped-rescan-keeps-results ()
+  "A stopped or failed rescan keeps the results it was to replace."
+  (emrs-dirdiff-test--with-fixture (_root _a b buffer)
+    (emrs-dirdiff-test--put b "deep/er/n.txt" "1\n")
+    (with-current-buffer buffer
+      (cl-flet ((check-kept ()
+                  (should (equal (emrs-dirdiff-test--body buffer) emrs-dirdiff-test--tree))
+                  (should (eql (gethash "" emrs-dirdiff--done) 3))
+                  (should (eql (gethash "deep" emrs-dirdiff--done) 1))
+                  (should (eql (gethash "deep/er" emrs-dirdiff--done) 1))
+                  (should-not emrs-dirdiff--rescan)))
+        ;; Stopped before anything arrived; the queue behind it is dropped.
+        (emrs-dirdiff--rescan-paths '("deep" "only-a.txt"))
+        (emrs-dirdiff-stop)
+        (should (eq emrs-dirdiff--state 'stopped))
+        (check-kept)
+        ;; Failed after its results arrived, so they are taken back.
+        (emrs-dirdiff-test--goto "deep")
+        (emrs-dirdiff-rescan '(4))
+        (dolist (item '((:path "deep/er" :kind "dir" :status "done" :same 2)
+                        (:path "deep/new" :kind "file" :status "only-a" :a (:size 1 :mtime 1.0))
+                        (:path "deep" :kind "dir" :status "done" :same 2)))
+          (emrs-dirdiff--model-add item))
+        (should (eql (gethash "" emrs-dirdiff--done) 4))
+        (emrs-dirdiff--cancel-stream)
+        (emrs-dirdiff--on-end 'failed '(:message "boom"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'failed))
+        (check-kept)
+        ;; Another rescan that finishes does not hide that.
+        (emrs-dirdiff--rescan-paths '("changed.txt"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (string-prefix-p "Incomplete (deep, only-a.txt) · 5 differences so far · "
+                                 (emrs-dirdiff-test--header buffer)))
+        ;; Both paths compared to the end: complete again.
+        (emrs-dirdiff--rescan-paths '("deep" "only-a.txt"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (equal (emrs-dirdiff-test--header buffer)
+                       "1 changed · 1 only in A · 1 only in B · 1 kind differs · 4 same (hidden)"))))))
 
 (ert-deftest emrs-dirdiff-test-hidden-buffer-not-redrawn ()
   "A buffer no window shows is not redrawn; showing it redraws it."
