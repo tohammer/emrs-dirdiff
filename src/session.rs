@@ -162,13 +162,16 @@ impl Item {
     }
 }
 
+/// Directory -> name -> entry.
+type Entries = HashMap<PathBuf, BTreeMap<OsString, Item>>;
+
 /// The identical entries (other than directories) found so far, per
 /// directory, for `:same`.
 #[derive(Default)]
 pub struct Store {
-    dirs: HashMap<PathBuf, BTreeMap<OsString, Item>>,
+    dirs: Entries,
     /// The path of the running rescan and the entries it is to replace.
-    replaced: Option<(PathBuf, HashMap<PathBuf, BTreeMap<OsString, Item>>)>,
+    replaced: Option<(PathBuf, Entries)>,
 }
 
 impl Store {
@@ -209,8 +212,8 @@ impl Store {
     }
 
     /// Remove and return everything stored for `rel` and below it.
-    fn take_at(&mut self, rel: &Path) -> HashMap<PathBuf, BTreeMap<OsString, Item>> {
-        let mut taken: HashMap<_, _> = self.dirs.extract_if(|dir, _| dir.starts_with(rel)).collect();
+    fn take_at(&mut self, rel: &Path) -> Entries {
+        let mut taken: Entries = self.dirs.extract_if(|dir, _| dir.starts_with(rel)).collect();
         if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name())
             && let Some(entries) = self.dirs.get_mut(parent)
             && let Some((name, item)) = entries.remove_entry(name)
@@ -265,7 +268,7 @@ pub fn new_pool() -> Result<rayon::ThreadPool, Error> {
 }
 
 enum Msg {
-    Item(Item),
+    Item(Box<Item>),
     /// The root of the comparison is complete; no item follows.
     Finished,
 }
@@ -288,7 +291,7 @@ impl Job {
 
     fn emit(&self, item: Item) {
         // Fails only once `run` has given up on the stream.
-        let _ = self.tx.send(Msg::Item(item));
+        let _ = self.tx.send(Msg::Item(Box::new(item)));
     }
 
     /// Count an identical non-directory entry of `node` and store it.
@@ -693,7 +696,7 @@ pub fn run(
         }
         match rx.recv_timeout(POLL) {
             Ok(Msg::Item(item)) => {
-                if !forward(&out, item, &job) {
+                if !forward(&out, *item, &job) {
                     break false;
                 }
             }
