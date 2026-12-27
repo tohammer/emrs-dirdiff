@@ -268,14 +268,17 @@ comparison showed:
   or nothing when permissions for a part of it or for its parent
   directory are missing; a directory in which something could not be
   compared is not deleted, because that may be the only copy.
+- `D` deletes identical entries too, when they are shown (`s`) and at
+  point or marked. The question names them: `Delete 4 entries (4 in A), 3
+  identical`.
 - Deletions, including those of a replacement, use `delete-file` and
   `delete-directory` with the trash argument, so
   `delete-by-moving-to-trash` decides whether entries go to the trash.
   If a move to a trash on another file system fails half way, the
   message names the trash, which has a full copy, and what is left.
 - Entries that cannot be acted on (copying an entry that does not exist
-  on the source side, an identical entry, an entry that could not be
-  compared, a special file) are left out, and the question or a message
+  on the source side, an identical entry or a special file; an entry that
+  could not be compared) are left out, and the question or a message
   says so.
 
 Each action asks once for the whole set. The question lists the

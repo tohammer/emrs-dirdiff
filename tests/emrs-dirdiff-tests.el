@@ -1401,6 +1401,47 @@ BODY runs; everything is cleaned up."
   "The names in DIR other than . and .., sorted."
   (sort (directory-files dir nil directory-files-no-dot-files-regexp) #'string<))
 
+(ert-deftest emrs-dirdiff-test-delete-names-identical ()
+  "The question of `D' names identical entries; copying leaves them out."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (dolist (name '("s1" "s2" "d/s3"))
+          (dolist (dir (list a b)) (emrs-dirdiff-test--put dir name "same")))
+        (emrs-dirdiff-test--put a "only" "x")
+        (emrs-dirdiff-test--put a "mixed/new" "x")
+        (dolist (dir (list a b)) (emrs-dirdiff-test--put dir "mixed/same" "same")))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (should (emrs-dirdiff-test--wait
+               (lambda () (eq (car (gethash "" emrs-dirdiff--same)) 'done))))
+      (emrs-dirdiff--redraw)
+      (dolist (path '("s1" "s2" "d" "only")) (puthash path t emrs-dirdiff--marks))
+      (emrs-dirdiff-test--answering nil ?a
+        (emrs-dirdiff-delete)
+        (should (equal (car emrs-dirdiff-test--prompts)
+                       "Delete 4 entries (4 in A), 3 identical, 1 directory with everything in it:\n  d (A; identical)\n  only (A)\n  s1 (A; identical)\n  s2 (A; identical)\nProceed? ")))
+      ;; An entry deleted on both sides is one identical entry.
+      (clrhash emrs-dirdiff--marks)
+      (emrs-dirdiff-test--goto "s1")
+      (emrs-dirdiff-test--answering t ?c
+        (emrs-dirdiff-delete)
+        (should (equal (car emrs-dirdiff-test--prompts)
+                       "Delete 2 entries (1 in A, 1 in B), 1 identical:\n  s1 (A; identical)\n  s1 (B; identical)\nProceed? ")))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (should-not (file-exists-p (concat a "/s1")))
+      (should-not (file-exists-p (concat b "/s1")))
+      ;; A directory with a difference in it is not identical.
+      (should (equal (emrs-dirdiff-test--delete-row "mixed" ?a) "  mixed (A)"))
+      ;; The rescan of s1 dropped the cached list of its directory.
+      (should (emrs-dirdiff-test--wait
+               (lambda () (eq (car (gethash "" emrs-dirdiff--same)) 'done))))
+      (emrs-dirdiff--redraw)
+      (emrs-dirdiff-test--goto "s2")
+      (emrs-dirdiff-test--answering t nil
+        (emrs-dirdiff-copy-a-to-b)
+        (should (equal emrs-dirdiff-test--messages
+                       '("Nothing to copy A → B: s2 (identical)")))))))
+
 (ert-deftest emrs-dirdiff-test-tilde-names ()
   "Entries named ~ map inside the roots; copy and delete never reach $HOME."
   (let* ((home (make-temp-file "emrs-dirdiff-home" t))
@@ -1433,7 +1474,7 @@ BODY runs; everything is cleaned up."
               (emrs-dirdiff-test--answering t ?b
                 (emrs-dirdiff-delete)
                 (should (equal (car emrs-dirdiff-test--prompts)
-                               "Delete 1 entry (1 in B), 1 directory with everything in it:\n  ~ (B)\nProceed? ")))
+                               "Delete 1 entry (1 in B), 1 identical, 1 directory with everything in it:\n  ~ (B; identical)\nProceed? ")))
               (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
               (should-not (file-exists-p (concat b "/~")))
               (should (file-exists-p (concat a "/~/x")))
@@ -1885,7 +1926,7 @@ nothing is left in it."
         (emrs-dirdiff-test--answering t nil (emrs-dirdiff-copy-a-to-b))
         (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
         (should (eql (gethash "d" emrs-dirdiff--done) 3))
-        (should (string-search "\n  d (B)\n" (question)))
+        (should (string-search "\n  d (B; identical)\n" (question)))
         ;; d/two exists only in B now; an ignored file is not hidden by that.
         (delete-file (concat a "/d/two"))
         (emrs-dirdiff--rescan-paths '("d/two"))

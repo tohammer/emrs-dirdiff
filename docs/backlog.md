@@ -90,10 +90,6 @@ Origin: full review of emrs, quarry and emrs-dirdiff, 2026-12-26. Its other
 findings are fixed on the branch `fix/review-2026-12-26`; these wait for a
 decision or were found while fixing.
 
-- **To decide: `D` deletes identical entries,** although spec and README
-  leave them out of actions. Recommended: allow it, name "N identical" in
-  the question and correct both texts; `emrs-dirdiff-test-tilde-names`
-  relies on it.
 - **To decide: actions on a directory ignore the active filter;** marks on
   hidden rows act too. Recommended: only visible entries; else say "N
   hidden by the filter" in the question.

@@ -294,9 +294,11 @@ moving copies into the module is out of scope for version 1.
 An action works only on what the comparison showed (ADR 0002):
 
 - The paths acted on are the marked entries, or the entry at point, that
-  the model knows with a difference status. Identical entries are left
-  out of actions (reported as "identical"). Entries still being compared, and marks on paths the model does not
-  know, are refused with a message.
+  the model knows. Copying leaves out identical entries (reported as
+  "identical"). `D` deletes them, and the question names them: "N
+  identical" in the first line, "identical" after the entry. Entries still
+  being compared, and marks on paths the model does not know, are refused
+  with a message.
 - Copying an entry present on both sides that is a directory copies the
   differences listed below it, entry by entry (changed files, entries
   only on the source side, kind clashes), never the directory as a whole.

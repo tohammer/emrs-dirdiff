@@ -152,7 +152,8 @@ link into `relink`, a kind difference into `replace`, and a directory present on
 for the differences listed below it, walking `--children`. Identical
 entries, target-only entries, `error` entries and special files are left
 out with a reason. `emrs-dirdiff--plan-delete` makes one `delete` per
-side, asking which side when an entry is on both. One question covers the
+side, asking which side when an entry is on both, also for identical
+entries (`:identical`), which the question names. One question covers the
 action and names every kind of operation separately; `yes-or-no-p` when
 anything is overwritten, replaced or deleted.
 

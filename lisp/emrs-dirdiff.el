@@ -1779,7 +1779,8 @@ That is an item, a directory or a cached identical file."
 ;; for a directory present on both sides.  A `delete' and a `replace' have
 ;; :seen too, what they delete as it was on disk when the question was
 ;; asked, and :unshown, what of it the comparison did not show (see
-;; `emrs-dirdiff--seen' and the comment below it).
+;; `emrs-dirdiff--seen' and the comment below it).  A `delete' of an
+;; identical entry has :identical t.
 
 (defun emrs-dirdiff--targets ()
   "Return (ENTRIES . REFUSED): what an action works on.
@@ -2663,7 +2664,8 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
           (when (cdr sides)
             (setq sides (pcase choice (?a '(a)) (?b '(b)) (_ '(a b)))))
           (dolist (side sides)
-            (push (append (list :op 'delete :path path :target path :item item :side side)
+            (push (append (list :op 'delete :path path :target path :item item :side side
+                                :identical (eq (plist-get entry :status) 'same))
                           (emrs-dirdiff--deleting path side item))
                   ops)))))
     (cons (nreverse ops) (nreverse left-out))))
@@ -2675,13 +2677,19 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
         (dirs (cl-count-if (lambda (op)
                              (equal (caar (plist-get op :seen)) "dir"))
                            ops))
+        ;; An entry deleted on both sides has two operations.
+        (identical (length (delete-dups
+                            (mapcar (lambda (op) (plist-get op :path))
+                                    (cl-remove-if-not (lambda (op) (plist-get op :identical))
+                                                      ops)))))
         (changed (cl-count-if (lambda (op) (nth 2 (plist-get op :unshown))) ops)))
-    (format "Delete %s (%s)%s%s%s:\n%s%s\nProceed? "
+    (format "Delete %s (%s)%s%s%s%s:\n%s%s\nProceed? "
             (emrs-dirdiff--count-noun (length ops) "entry" "entries")
             (mapconcat #'identity
                        (delq nil (list (and (> in-a 0) (format "%d in A" in-a))
                                        (and (> in-b 0) (format "%d in B" in-b))))
                        ", ")
+            (if (> identical 0) (format ", %d identical" identical) "")
             (if (> dirs 0)
                 (format ", %s with everything in it"
                         (emrs-dirdiff--count-noun dirs "directory" "directories"))
@@ -2693,8 +2701,9 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
               "")
             (emrs-dirdiff--path-list
              (mapcar (lambda (op)
-                       (format "%s (%s%s)" (plist-get op :path)
+                       (format "%s (%s%s%s)" (plist-get op :path)
                                (upcase (symbol-name (plist-get op :side)))
+                               (if (plist-get op :identical) "; identical" "")
                                (emrs-dirdiff--unshown-text op)))
                      ops))
             (if left-out
@@ -2705,7 +2714,8 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
   "Delete the marked entries, or the one at point.
 An entry present on both sides is deleted from the side asked for once
 for the whole action: A, B or both.  Entries on one side are deleted from
-it.  Each entry is checked on disk against the comparison first.
+it.  Identical entries are deleted too, and the question names them.
+Each entry is checked on disk against the comparison first.
 `delete-by-moving-to-trash' applies."
   (interactive nil emrs-dirdiff-mode)
   (pcase-let* ((`(,entries . ,refused) (emrs-dirdiff--targets))
