@@ -110,6 +110,15 @@ pub struct Item {
     pub lines: Option<(u32, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<u64>,
+    /// For a directory on one side, if any: [`walk::Contents::skipped`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<u64>,
+    /// For a directory on one side, if any: [`walk::Contents::unreadable`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<u64>,
+    /// For a directory on one side: [`walk::Contents::digest`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,11 +168,16 @@ impl Item {
     }
 }
 
+/// Directory -> name -> entry.
+type Entries = HashMap<PathBuf, BTreeMap<OsString, Item>>;
+
 /// The identical entries (other than directories) found so far, per
 /// directory, for `:same`.
 #[derive(Default)]
 pub struct Store {
-    dirs: HashMap<PathBuf, BTreeMap<OsString, Item>>,
+    dirs: Entries,
+    /// The path of the running rescan and the entries it is to replace.
+    replaced: Option<(PathBuf, Entries)>,
 }
 
 impl Store {
@@ -172,14 +186,47 @@ impl Store {
         self.dirs.get(dir).map(|entries| entries.values().cloned().collect()).unwrap_or_default()
     }
 
-    /// Forget everything stored for `rel` and below it.
-    pub fn drop_at(&mut self, rel: &Path) {
-        self.dirs.retain(|dir, _| !dir.starts_with(rel));
+    /// The identical entries in `dir` and below it, sorted by directory.
+    pub fn same_below(&self, dir: &Path) -> Vec<Item> {
+        let mut dirs: Vec<_> = self.dirs.iter().filter(|(d, _)| d.starts_with(dir)).collect();
+        dirs.sort_by_key(|(d, _)| *d);
+        dirs.into_iter().flat_map(|(_, entries)| entries.values().cloned()).collect()
+    }
+
+    /// Make room for a comparison of `rel`. What a rescan replaces is kept
+    /// until [`Store::commit`] or [`Store::rollback`]; a comparison of
+    /// everything starts empty, as the model in Elisp does.
+    pub fn begin(&mut self, rel: &Path) {
+        let old = self.take_at(rel);
+        self.replaced = (!rel.as_os_str().is_empty()).then(|| (rel.to_path_buf(), old));
+    }
+
+    /// The comparison has finished: forget what it replaced.
+    pub fn commit(&mut self) {
+        self.replaced = None;
+    }
+
+    /// The comparison has not finished: put back what a rescan was to
+    /// replace. Does nothing when none is running.
+    pub fn rollback(&mut self) {
+        if let Some((rel, old)) = self.replaced.take() {
+            self.take_at(&rel);
+            for (dir, entries) in old {
+                self.dirs.entry(dir).or_default().extend(entries);
+            }
+        }
+    }
+
+    /// Remove and return everything stored for `rel` and below it.
+    fn take_at(&mut self, rel: &Path) -> Entries {
+        let mut taken: Entries = self.dirs.extract_if(|dir, _| dir.starts_with(rel)).collect();
         if let (Some(parent), Some(name)) = (rel.parent(), rel.file_name())
             && let Some(entries) = self.dirs.get_mut(parent)
+            && let Some((name, item)) = entries.remove_entry(name)
         {
-            entries.remove(name);
+            taken.insert(parent.to_path_buf(), BTreeMap::from([(name, item)]));
         }
+        taken
     }
 
     fn insert(&mut self, dir: &Path, name: &OsStr, item: Item) {
@@ -227,7 +274,7 @@ pub fn new_pool() -> Result<rayon::ThreadPool, Error> {
 }
 
 enum Msg {
-    Item(Item),
+    Item(Box<Item>),
     /// The root of the comparison is complete; no item follows.
     Finished,
 }
@@ -250,7 +297,7 @@ impl Job {
 
     fn emit(&self, item: Item) {
         // Fails only once `run` has given up on the stream.
-        let _ = self.tx.send(Msg::Item(item));
+        let _ = self.tx.send(Msg::Item(Box::new(item)));
     }
 
     /// Count an identical non-directory entry of `node` and store it.
@@ -372,9 +419,9 @@ fn submit(
 /// List one directory level of both sides and dispatch its entries.
 ///
 /// A side that cannot be listed at all makes the directory one `error`
-/// item without `done`. Entries that fail individually are left out: the
-/// directory gets an `error` item saying so, its other entries are
-/// compared, and it still gets its `done`.
+/// item without `done`. When a listing breaks off, the directory gets an
+/// `error` item saying so and still its `done`; the entries read on both
+/// sides are compared, those missing from the broken listing are errors.
 fn dir_task(job: &Arc<Job>, node: &Arc<DirNode>, dir_a: &Path, dir_b: &Path, rules_a: &Rules, rules_b: &Rules) -> bool {
     #[cfg(test)]
     test_panic(&node.rel);
@@ -418,7 +465,11 @@ fn pair_task(
     let (pa, pb) = (dir_a.join(&pair.name), dir_b.join(&pair.name));
     match (&pair.a, &pair.b) {
         (EntrySide::Unreadable(message), other) | (other, EntrySide::Unreadable(message)) => {
-            let mut item = Item::entry(&rel, kind_of(other), status::ERROR, side_of(&pair.a), side_of(&pair.b));
+            // Elisp takes an error of kind "dir" for a directory present on
+            // both sides, which it may expand and act on once anything below
+            // it is known; this one is known on one side only.
+            let kind = kind_of(other).filter(|kind| *kind != Kind::Dir);
+            let mut item = Item::entry(&rel, kind, status::ERROR, side_of(&pair.a), side_of(&pair.b));
             item.message = Some(message.clone());
             job.emit(item);
         }
@@ -498,11 +549,13 @@ fn one_sided(
     let rules = rules.clone();
     submit(job, node.clone(), rel, Task::Entry(Some(Kind::Dir)), move |job| {
         let opts = &job.settings.walk;
-        let files = walk::count_files(&path, &rules.child(&path, opts), opts, &|| job.cancelled());
-        if job.cancelled() {
+        let Some(found) = walk::contents(&path, &rules.child(&path, opts), opts, &|| job.cancelled()) else {
             return false;
-        }
-        item.files = Some(files);
+        };
+        item.files = Some(found.files);
+        item.skipped = Some(found.skipped).filter(|n| *n > 0);
+        item.unreadable = Some(found.unreadable).filter(|n| *n > 0);
+        item.digest = Some(found.digest);
         job.emit(item);
         true
     });
@@ -558,39 +611,35 @@ fn begin(job: &Arc<Job>, rel: &Path) {
 }
 
 /// List the parent `top` of the single entry `rel` (named `name`) and
-/// decide the entry. A side whose path to the parent passes through
-/// anything but real directories (a symbolic link, a file, a missing
-/// component) is not read: the entry is absent there.
+/// decide the entry. Where the path to the parent passes through a symbolic
+/// link, a file or a missing component, nothing is read and the entry is
+/// absent; where the root or the parent cannot be examined or read, it is
+/// an `error`, as in a comparison of the whole parent.
 fn begin_entry(job: &Arc<Job>, top: &Arc<DirNode>, rel: &Path, name: &OsStr) -> bool {
     let opts = job.settings.walk;
     let roots = &job.roots;
-    let (ra, real_a) = walk::rules_along(&roots.a, &top.rel, &opts);
-    let (rb, real_b) = walk::rules_along(&roots.b, &top.rel, &opts);
+    let (ra, parent_a) = walk::rules_along(&roots.a, &top.rel, &opts);
+    let (rb, parent_b) = walk::rules_along(&roots.b, &top.rel, &opts);
     if job.cancelled() {
         return false;
     }
     let (pa, pb) = (Job::abs(&roots.a, &top.rel), Job::abs(&roots.b, &top.rel));
-    let level = walk::list_level_in(&pa, &pb, real_a, real_b, &ra, &rb, &opts);
+    let level = walk::list_level_in(&pa, &pb, parent_a, parent_b, &ra, &rb, &opts);
     if job.cancelled() {
         return false;
     }
-    let pair = level.pairs.iter().find(|p| p.name == name);
-    let absent = |side: fn(&Pair) -> &EntrySide| pair.is_none_or(|p| matches!(side(p), EntrySide::Absent));
-    // A real parent that cannot be read, or whose failing entries may
-    // include this one, makes the entry unknown on that side.
-    let unreadable = level
-        .error_a
-        .or(level.error_b)
-        .or(level.partial_a.filter(|_| absent(|p| &p.a)))
-        .or(level.partial_b.filter(|_| absent(|p| &p.b)));
-    if let Some(message) = unreadable {
+    if let Some(pair) = level.pairs.iter().find(|p| p.name == name) {
+        pair_task(job, top, &pa, &pb, &ra, &rb, pair);
+        return true;
+    }
+    // Listed on neither side; gone only if both listings are complete.
+    let unknown = level.error_a.or(level.partial_a).map(|e| walk::unknown_in("A", &e));
+    let unknown = unknown.or_else(|| level.error_b.or(level.partial_b).map(|e| walk::unknown_in("B", &e)));
+    if let Some(message) = unknown {
         job.examined.fetch_add(1, Ordering::Relaxed);
-        let kind = pair.and_then(|p| kind_of(&p.a).or(kind_of(&p.b)));
-        let mut item = Item::entry(rel, kind, status::ERROR, None, None);
+        let mut item = Item::entry(rel, None, status::ERROR, None, None);
         item.message = Some(message);
         job.emit(item);
-    } else if let Some(pair) = pair {
-        pair_task(job, top, &pa, &pb, &ra, &rb, pair);
     }
     true
 }
@@ -610,6 +659,23 @@ fn forward(out: &StreamSender<Item>, mut item: Item, job: &Job) -> bool {
             }
         }
     }
+}
+
+/// End the use of the store by `job`. With its stop flag set, tasks that
+/// still run add nothing more. Where the service has set the flag, it has
+/// settled the store itself and may have begun the next comparison; the
+/// result is false then.
+fn settle(job: &Job, finished: bool) -> bool {
+    let mut store = job.store.lock().unwrap();
+    if job.stop.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    if finished {
+        store.commit()
+    } else {
+        store.rollback()
+    }
+    true
 }
 
 /// Compare the subtree or entry at `rel` and answer on `out`: the items,
@@ -635,7 +701,7 @@ pub fn run(
         }
         match rx.recv_timeout(POLL) {
             Ok(Msg::Item(item)) => {
-                if !forward(&out, item, &job) {
+                if !forward(&out, *item, &job) {
                     break false;
                 }
             }
@@ -648,11 +714,12 @@ pub fn run(
     drop(rx);
     if finished {
         let summary = Item::summary(job.examined.load(Ordering::Relaxed), started.elapsed().as_secs_f64());
-        if forward(&out, summary, &job) {
+        if forward(&out, summary, &job) && settle(&job, true) {
             out.finish();
             return;
         }
     }
+    settle(&job, false);
     if !job.token.is_cancelled() {
         out.fail(Error::new(CANCELLED));
     }
@@ -685,12 +752,20 @@ mod tests {
         let paths = |items: Vec<Item>| items.into_iter().map(|i| i.path.unwrap()).collect::<Vec<_>>();
         assert_eq!(paths(store.same_in(Path::new(""))), ["a", "sub", "z"]);
         assert!(store.same_in(Path::new("nowhere")).is_empty());
-        store.drop_at(Path::new("sub"));
+        store.begin(Path::new("sub"));
         assert_eq!(paths(store.same_in(Path::new(""))), ["a", "z"], "the entry itself in its parent");
         assert!(store.same_in(Path::new("sub")).is_empty());
         assert!(store.same_in(Path::new("sub/deep")).is_empty());
         assert_eq!(paths(store.same_in(Path::new("subx"))), ["subx/w"], "a sibling with a common prefix stays");
-        store.drop_at(Path::new(""));
+        store.rollback();
+        assert_eq!(paths(store.same_in(Path::new(""))), ["a", "sub", "z"], "back again");
+        assert_eq!(paths(store.same_in(Path::new("sub/deep"))), ["sub/deep/y"]);
+        store.begin(Path::new("sub"));
+        store.commit();
+        store.rollback();
+        assert!(store.same_in(Path::new("sub")).is_empty(), "nothing to put back once committed");
+        store.begin(Path::new(""));
+        store.rollback();
         assert!(store.same_in(Path::new("")).is_empty() && store.same_in(Path::new("subx")).is_empty());
     }
 }

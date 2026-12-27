@@ -165,6 +165,11 @@ A    only-a.txt             1
 B    onlyb/                 2 files
 ```
 
+The row of a directory on one side counts every file in it, also ignored
+and hidden ones and those in `.git`, because copying or deleting it takes
+them along. When a directory in it cannot be read, the row says so, and
+the count is a lower bound: `at least 2 files (1 directory unreadable)`.
+
 The section view (`v` toggles it, `emrs-dirdiff-default-view` sets the
 first one) groups the same results into the sections Changed, Only in A,
 Only in B, Kind differs, Errors and Same, each a flat list of relative
@@ -236,12 +241,23 @@ buffer. The menu shows their state. Keys not listed are those of
 the entry at point when nothing is marked, and only on what the
 comparison showed:
 
+- A filter (`/`, `f`) does not limit an action: a directory is copied or
+  deleted with the entries in it that the filter hides, and marks on hidden
+  rows count. The question then says how many of the entries are hidden:
+  `Copy 3 entries A → B, 2 hidden by the filter`, or for a directory to be
+  deleted `src (A; 12 in it hidden by the filter)`. Identical entries that
+  do not pass the filter count too, whether or not `s` shows them.
 - An entry below another marked entry is covered by it. Marks on paths
   the comparison does not know, and entries still being compared, are
   left out.
 - Copying a file overwrites the other side's file. An entry present on
-  one side only is copied whole into the other side (`copy-file`, keeping
-  times, or `copy-directory`); a symbolic link is copied as a link.
+  one side only is copied whole into the other side, keeping times and mode
+  bits; a symbolic link is copied as a link. Special files (FIFOs, sockets,
+  devices) in a copied directory are left out, and the message names them.
+- A copy is made under a temporary name beside the target and renamed into
+  place when it is complete. If it fails or is stopped, the target stays as
+  it was. Other hard links to an overwritten file keep their contents. A
+  write-protected file is not overwritten.
 - Copying a directory present on both sides copies the differences listed
   below it, one entry at a time: changed files, entries only on the source
   side, kind differences. Nothing else in it is touched: ignored, hidden
@@ -249,39 +265,63 @@ comparison showed:
   target side. To copy ignored or hidden files, compare with `i` (ignore
   files off) or with hidden files shown first.
 - A kind difference (a file on one side, a directory or link on the
-  other) is replaced: the target is deleted first, then the source copied.
+  other) is replaced: the source is copied, then the old target deleted. A
+  target directory that cannot be deleted whole for lack of permissions is
+  left alone.
 - Deleting asks which side with `read-char-choice` (A, B or both), once,
   only when an entry is present on both sides; an entry present on one
-  side is deleted there. Deleting a directory deletes everything in it.
+  side is deleted there. Deleting a directory deletes everything in it,
+  or nothing when permissions for a part of it or for its parent
+  directory are missing; a directory in which something could not be
+  compared is not deleted, because that may be the only copy.
+- `D` deletes identical entries too, when they are shown (`s`) and at
+  point or marked. The question names them: `Delete 4 entries (4 in A), 3
+  identical`.
 - Deletions, including those of a replacement, use `delete-file` and
   `delete-directory` with the trash argument, so
   `delete-by-moving-to-trash` decides whether entries go to the trash.
+  If a move to a trash on another file system fails half way, the
+  message names the trash, which has a full copy, and what is left.
 - Entries that cannot be acted on (copying an entry that does not exist
-  on the source side, an identical entry, an entry that could not be
-  compared, a special file) are left out, and the question or a message
+  on the source side, an identical entry or a special file; an entry that
+  could not be compared) are left out, and the question or a message
   says so.
 
 Each action asks once for the whole set. The question lists the
-operations (ten, then "and N more"), names the direction or the side, and
-says separately how many existing files will be overwritten and how many
-entries replaced, for example `Copy 4 entries A → B: 2 files overwritten,
-1 directory replaced (deleted first)`. It is `yes-or-no-p` whenever
-anything is overwritten, replaced or deleted, else `y-or-n-p`.
+operations (ten, then "and N more"), names the direction or the side,
+and says separately how many existing files will be overwritten and how
+many entries replaced, for example `Copy 4 entries A → B: 2 files
+overwritten, 1 directory replaced (deleted)`. For a directory that is
+deleted or replaced, it counts the files on disk and names those the
+comparison did not show, for example `build (A; 3 files in it not in the
+comparison)`: ignored and hidden files, those in `.git`, files added
+since, and everything in the directory of a kind difference. The files
+that the row of a directory on one side counts are known; those of them
+that are ignored, hidden or in `.git` are named apart, as in `build (A;
+2 ignored or hidden files in it)`. The question says "changed since the
+comparison" when files that the comparison did show were edited, renamed
+or removed since; `g` shows how. It is `yes-or-no-p` whenever anything
+is overwritten, replaced or deleted, else `y-or-n-p`.
 
 Before each operation the entry is checked on disk against the
-comparison: the same kind on each side involved and, for files, the same
-size and modification time (to the second). Every directory between the
-root and the entry must be a real directory, not a symbolic link, so an
-operation never reaches outside the roots. An entry that fails is skipped
-and reported as changed since the comparison; `g` brings the view up to
-date. Relative paths are appended to the roots as they are, so an entry
-named `~` is not the home directory.
+comparison: the same kind on each side involved and, for files, links
+and kind differences, the same size and modification time (to the
+second). What is deleted must also be as it was when the question was
+asked, with everything in it. Every directory between the root and the
+entry must be a real directory, not a symbolic link, so an operation
+never reaches outside the roots. The roots must still be the directories
+that were compared, not what is left after a disk was unmounted. Before
+an entry present on one side is deleted, the other side must be there
+without it. An entry that fails is skipped and reported with the reason;
+`g` brings the view up to date. Relative paths are appended to the roots
+as they are, so an entry named `~` is not the home directory.
 
 - Copy and delete run in Emacs and block it until they finish, which
   takes a while for large directories.
 - An action stops at the first error and shows a warning with the path
   and how many operations were done. `C-g` stops it too and says how many
-  were done. What was done stays done.
+  were done. What was done stays done. A directory being deleted when the
+  action stops may be deleted in part.
 - Afterwards every path an operation ran on is compared again. A mark is
   cleared when every operation on its path succeeded. These rescans wait
   while another comparison is running, one at a time.
@@ -290,10 +330,14 @@ named `~` is not the home directory.
 
 `C-c C-k` stops the running comparison and drops the rescans waiting
 behind it (`C-g` keeps its usual meaning). The header then reads
-"Stopped after …" with what was found so far. Killing the buffer, or
-changing its major mode, stops its comparison too. `g` compares everything
-again; after an error such as a failed module load it also starts a new
-instance. `c`, `t`, `W` and `i` change a setting and compare again.
+"Stopped after …" with what was found so far. Until every part has been
+compared to the end, the header says "Incomplete", also when a later
+comparison of one entry finishes; `g` compares everything. A stopped or
+failed comparison of a single path keeps the results it was to replace.
+Killing the buffer, or changing its major mode, stops its comparison
+too. `g` compares everything again; after an error such as a failed
+module load it also starts a new instance. `c`, `t`, `W` and `i` change
+a setting and compare again.
 
 ## Options
 
@@ -338,9 +382,6 @@ commands are in [`docs/benchmark.md`](docs/benchmark.md).
   the comparison listed; ignored and hidden files in it are never copied.
 - An entry changed on disk after the comparison is skipped by copy and
   delete until `g` compares again.
-- After an action, rescanning a single path does not always update the
-  "same" counts of its parent directories (a file that became identical
-  is not counted) until `g` compares everything again.
 - `.gitignore` files above the roots and `.git/info/exclude` are not
   applied. The global git excludes are matched relative to Emacs's current
   directory, so their anchored patterns can misfire.

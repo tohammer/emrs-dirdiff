@@ -84,8 +84,55 @@ A rescan of one entry lists its whole parent directory, and that listing
 cannot be interrupted. Revisit if rescans after actions feel slow in
 directories with very many entries.
 
-### "Same" counts after a single-path rescan
+## Review of 2026-12-26: open points
 
-A rescan of one entry does not update the identical-file counts of its
-ancestors; `g` recomputes them. Revisit together with any change to how
-rescans report counts.
+Origin: full review of emrs, quarry and emrs-dirdiff, 2026-12-26. Its other
+findings are fixed on the branch `fix/review-2026-12-26`; these were found
+while fixing.
+
+- **An unmounted disk that leaves an empty mount point** looks like an
+  empty root to a full comparison, so everything is one-sided. Actions
+  compare the root's inode and device with those of the last full
+  comparison, so only a full comparison after the unmount is affected.
+  Option: remember the root when the session starts and say in the header
+  that it is another directory now.
+- **After a stop, a directory that was not reached counts as "same"** in
+  its row; only the header says that the result is incomplete.
+- **A link retargeted within the same second to a target of equal length**
+  is not noticed before an action. Option: send the targets in the item.
+- **Overwriting loses `user.*` extended attributes** of the target, and its
+  owner where the system does not allow keeping it (ADR 0005).
+- **`actions/checkout` in `ci.yml` is not pinned to a commit.**
+
+## Extensions weighed on 2026-12-26
+
+Origin: comparison with ztree, ediff-directories, Beyond Compare, Meld,
+WinMerge and `rsync --dry-run` during the review of 2026-12-26. Ranked by
+value for daily use. Pick when a need shows up.
+
+- **Exclude patterns for a comparison,** such as `build/` or `*.pyc` where
+  no ignore file names them. Today only ignore files and hidden names. Open:
+  per session or an option, include globs, what copy and delete do with
+  excluded files in a one-sided directory.
+- **`next-error` over the differences:** `M-g n` in a diff buffer shows the
+  next changed pair. Open: diff or ediff, one window, folded entries.
+- **Show which side is newer, and act on it,** as `rsync --update`. `:mtime`
+  already arrives. Open: a filter value or a mark command, clock skew, equal
+  times. Also name it in the question when the target is the newer one.
+- **Mark in bulk:** all that is shown under the filters, a region, a
+  section. Open: how to mark only what the filter shows, since an action on
+  a directory takes hidden entries along (the question counts them).
+- **Export the differences** as a list or a patch. Not the same as "Save and
+  reopen a comparison". Open: text report or `diff -ru`, filtered or all.
+- **Detect renames and moves, and ediff two chosen one-sided files.** Today
+  a move shows as one entry on each side. Open: identical content only or
+  similar, the cost of hashing.
+- **Bookmarks and recent comparisons** for pairs that come back. Extends
+  "Save and reopen a comparison" (only the pair and the settings). Open: the
+  filters too.
+- **Mouse and context menu.** Open: what a click does on a changed file.
+- **Compare an entry again after ediff or a save of its file.**
+- **Warn about modified buffers that visit affected files;** today the
+  version on disk is copied without a word.
+- **Grep the differing files with quarry,** as an optional dependency; needs
+  quarry's search over a set of files first.

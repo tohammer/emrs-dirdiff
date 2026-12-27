@@ -34,6 +34,13 @@ pub enum By {
     SizeTime,
 }
 
+/// One of the two roots: bare keywords `:a` and `:b`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum RootName {
+    A,
+    B,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -53,8 +60,14 @@ pub enum Request {
         #[serde(default = "default_true")]
         hidden: bool,
     },
-    /// `(:same :dir P)`.
-    Same { dir: String },
+    /// `(:same :dir P :below BOOL)`.
+    Same {
+        dir: String,
+        #[serde(default)]
+        below: bool,
+    },
+    /// `(:digest :side a|b :paths (P...))`.
+    Digest { side: RootName, paths: Vec<String> },
     /// `(:cancel)`.
     Cancel,
 }
@@ -70,9 +83,16 @@ pub struct DirdiffService {
 }
 
 impl DirdiffService {
+    /// Stop the running comparison; what a rescan was to replace in the
+    /// store is back when this returns.
     fn stop_running(&mut self) {
         if let Some(stop) = self.running.take() {
-            stop.store(true, Ordering::SeqCst);
+            // Under the lock, so that either this or the end of the
+            // comparison settles the store (`session::run`).
+            let mut store = self.store.lock().unwrap();
+            if !stop.swap(true, Ordering::SeqCst) {
+                store.rollback();
+            }
         }
     }
 }
@@ -111,7 +131,7 @@ impl Service for DirdiffService {
                 };
                 self.stop_running();
                 // After the old comparison's flag is set, so it adds nothing more.
-                self.store.lock().unwrap().drop_at(&rel);
+                self.store.lock().unwrap().begin(&rel);
                 let stop = Arc::new(AtomicBool::new(false));
                 self.running = Some(stop.clone());
                 let settings = Settings {
@@ -122,10 +142,31 @@ impl Service for DirdiffService {
                 let (roots, store) = (self.roots.clone(), self.store.clone());
                 ctx.spawn(move |_| session::run(pool, roots, rel, settings, store, stop, out));
             }
-            Request::Same { dir } => match session::parse_rel(&dir) {
-                Ok(rel) => reply.ok(self.store.lock().unwrap().same_in(&rel)),
+            Request::Same { dir, below } => match session::parse_rel(&dir) {
+                Ok(rel) => {
+                    let store = self.store.lock().unwrap();
+                    let items = if below { store.same_below(&rel) } else { store.same_in(&rel) };
+                    drop(store);
+                    reply.ok(items);
+                }
                 Err(error) => reply.err(error),
             },
+            Request::Digest { side, paths } => {
+                let rels: Vec<PathBuf> = match paths.iter().map(|path| session::parse_rel(path)).collect() {
+                    Ok(rels) => rels,
+                    Err(error) => return reply.err(error),
+                };
+                let roots = self.roots.clone();
+                // On another thread: it can take as long as a comparison.
+                ctx.spawn(move |stop| {
+                    let root = if side == RootName::A { &roots.a } else { &roots.b };
+                    let token = reply.token();
+                    let cancelled = || token.is_cancelled() || stop.is_cancelled();
+                    let digest = |rel: PathBuf| walk::digest(&walk::find_lossy(root, &rel)?, &cancelled);
+                    let digests: Vec<Option<String>> = rels.into_iter().map(digest).collect();
+                    reply.ok(digests);
+                });
+            }
             Request::Cancel => {
                 self.stop_running();
                 reply.ok(());
@@ -232,7 +273,7 @@ mod tests {
     }
 
     fn same(dir: &str) -> Request {
-        Request::Same { dir: dir.into() }
+        Request::Same { dir: dir.into(), below: false }
     }
 
     /// Check that the stream ended well with the summary last; return the
@@ -323,6 +364,9 @@ mod tests {
         assert_eq!(paths(&host.call::<Vec<Item>>(same("sub")).unwrap()), ["sub/same2"]);
         assert_eq!(paths(&host.call::<Vec<Item>>(same("sub/deep/")).unwrap()), ["sub/deep/same3"]);
         assert!(host.call::<Vec<Item>>(same("nowhere")).unwrap().is_empty());
+        let below = |dir: &str| Request::Same { dir: dir.into(), below: true };
+        assert_eq!(paths(&host.call::<Vec<Item>>(below("sub")).unwrap()), ["sub/same2", "sub/deep/same3"]);
+        assert_eq!(host.call::<Vec<Item>>(below("")).unwrap().len(), 5);
         assert!(host.call::<Vec<Item>>(same("../x")).is_err());
     }
 
@@ -430,6 +474,17 @@ mod tests {
         let (items, _) = split(host.call_stream::<Item>(compare("onlyb_dir")).unwrap());
         assert_eq!(items.len(), 1);
         assert_eq!((status(&items, "onlyb_dir"), items["onlyb_dir"].files), ("only-b", Some(3)));
+        let digest = |host: &mut Host<DirdiffService>, side, path: &str| {
+            host.call::<Vec<Option<String>>>(Request::Digest { side, paths: vec![path.into(), "none".into()] })
+        };
+        let now = digest(&mut host, RootName::B, "onlyb_dir").unwrap();
+        assert!(now[0].is_some());
+        assert_eq!(items["onlyb_dir"].digest, now[0]);
+        put(&t.b, "onlyb_dir/g/f3", "edited");
+        assert_ne!(digest(&mut host, RootName::B, "onlyb_dir").unwrap()[0], now[0]);
+        assert_ne!(digest(&mut host, RootName::A, "onlyb_dir").unwrap()[0], now[0]);
+        assert!(digest(&mut host, RootName::A, "../x").is_err());
+        put(&t.b, "onlyb_dir/g/f3", "x");
 
         // A one-sided directory copied over: compared as a directory.
         for f in ["onlyb_dir/f1", "onlyb_dir/f2", "onlyb_dir/g/f3"] {
@@ -505,6 +560,56 @@ mod tests {
         let result = host.finish_stream::<Item>(call);
         assert_eq!(result.status, StreamEnd::Failed);
         assert_eq!(result.error.map(|e| e.kind()), Some(emrs::ErrorKind::Stopped));
+    }
+
+    #[test]
+    fn a_stopped_rescan_keeps_the_identical_entries() {
+        let t = many_changed(2000);
+        both(&t, "d/one", "1");
+        both(&t, "d/deep/two", "2");
+        for i in 0..1000 {
+            put(&t.a, &format!("d/f{i}"), "a\n");
+            put(&t.b, &format!("d/f{i}"), "b\n");
+        }
+        let mut host = t.host();
+        split(host.call_stream::<Item>(compare("")).unwrap());
+        let kept = |host: &mut Host<DirdiffService>| {
+            assert_eq!(paths(&host.call::<Vec<Item>>(same("d")).unwrap()), ["d/one"]);
+            assert_eq!(paths(&host.call::<Vec<Item>>(same("d/deep")).unwrap()), ["d/deep/two"]);
+        };
+        kept(&mut host);
+
+        // Nothing drains the stream, so each rescan is still running when it
+        // is stopped: by the service, by a newer comparison, by its call.
+        let call = host.begin_stream(compare("d")).unwrap();
+        host.send(Request::Cancel);
+        assert_cancelled(&host.finish_stream::<Item>(call));
+        kept(&mut host);
+
+        let call = host.begin_stream(compare("d")).unwrap();
+        split(host.call_stream::<Item>(compare("d0")).unwrap());
+        assert_cancelled(&host.finish_stream::<Item>(call));
+        kept(&mut host);
+
+        let call = host.begin_stream(compare("d")).unwrap();
+        host.cancel(call);
+        // The service learns of this only from the comparison.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while host.call::<Vec<Item>>(same("d")).unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        kept(&mut host);
+
+        // A single entry, and a rescan that ends well replaces the old ones.
+        let call = host.begin_stream(compare("d/one")).unwrap();
+        host.send(Request::Cancel);
+        host.finish_stream::<Item>(call);
+        kept(&mut host);
+        put(&t.a, "d/one", "changed");
+        split(host.call_stream::<Item>(compare("d")).unwrap());
+        assert!(host.call::<Vec<Item>>(same("d")).unwrap().is_empty());
+        host.send(Request::Cancel);
+        assert!(host.call::<Vec<Item>>(same("d")).unwrap().is_empty(), "nothing was running");
     }
 
     /// Two trees of `n` files, 1 % of them changed, 4 KiB each.
@@ -609,6 +714,185 @@ mod tests {
         assert!(!items.contains_key(&format!("{dir}/f")));
         assert_eq!((items["sub"].status, items["sub"].same), (Some("done"), Some(2)), "the parent completes");
         assert_eq!(items[""].status, Some("done"));
+    }
+
+    /// Which side of a [`Trees`] a test breaks; the other one stays whole.
+    const SIDES: [&str; 2] = ["a", "b"];
+
+    impl Trees {
+        /// The roots of `side` and of the other side.
+        fn broken_and_whole(&self, side: &str) -> (&Path, &Path) {
+            if side == "a" { (&self.a, &self.b) } else { (&self.b, &self.a) }
+        }
+    }
+
+    /// The items of a comparison of `path` other than `done`, by path.
+    fn verdicts(host: &mut Host<DirdiffService>, path: &str) -> HashMap<String, Item> {
+        let mut result = host.call_stream::<Item>(compare(path)).unwrap();
+        result.items.retain(|i| i.status != Some("done"));
+        split(result).0
+    }
+
+    /// Check that `item` is an error that shows the entry on the side other
+    /// than `broken` only (nowhere when `listed` is false).
+    fn assert_unknown_in(broken: &str, item: &Item, listed: bool) {
+        assert_eq!(item.status, Some("error"), "{broken}: {item:?}");
+        let message = item.message.as_deref().unwrap();
+        assert!(message.starts_with(&format!("cannot tell whether it is in {}: ", broken.to_uppercase())), "{message}");
+        let (unknown, other) = if broken == "a" { (item.a, item.b) } else { (item.b, item.a) };
+        assert_eq!((unknown.is_some(), other.is_some()), (false, listed), "{broken}: {item:?}");
+        // An error of kind "dir" is a directory on both sides for Elisp.
+        let dir = other.is_some_and(|s| s.size == 0);
+        assert_eq!(item.kind, if listed && !dir { Some("file") } else { None }, "{broken}: {item:?}");
+    }
+
+    #[test]
+    fn an_entry_is_not_absent_where_the_root_is_gone_or_no_directory() {
+        for side in SIDES {
+            for replaced in [false, true] {
+                let t = fixture();
+                let (broken, whole) = t.broken_and_whole(side);
+                put(whole, "sub/new", "n");
+                let mut host = t.host();
+                verdicts(&mut host, "");
+                fs::rename(broken, broken.with_extension("away")).unwrap();
+                if replaced {
+                    fs::write(broken, "a file").unwrap();
+                }
+                for path in ["same.txt", "sub", "sub/new", "sub/deep/same3"] {
+                    let items = verdicts(&mut host, path);
+                    assert_eq!(items.len(), 1, "{side} {path}: {:?}", items.keys());
+                    assert_unknown_in(side, &items[path], true);
+                }
+                let items = verdicts(&mut host, "sub/nowhere");
+                assert_unknown_in(side, &items["sub/nowhere"], false);
+                // The full comparison knows nothing either.
+                let items = verdicts(&mut host, "");
+                assert_eq!(items.keys().collect::<Vec<_>>(), [""]);
+                assert_eq!(status(&items, ""), "error");
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_is_not_absent_below_an_unreadable_parent() {
+        for side in SIDES {
+            let t = Trees::new();
+            both(&t, "locked/f", "x");
+            both(&t, "locked/sub/deep/f", "x");
+            let (broken, _) = t.broken_and_whole(side);
+            let locked = broken.join("locked");
+            let mode = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+            mode(0o000);
+            if fs::read_dir(&locked).is_ok() {
+                // running as root: permissions are not enforced
+                mode(0o755);
+                return;
+            }
+            let mut host = t.host();
+            let full = verdicts(&mut host, "");
+            let rescans: Vec<_> = ["locked/sub/deep/f", "locked/sub/deep", "locked/sub", "locked/f"]
+                .map(|path| (path, verdicts(&mut host, path)))
+                .into();
+            mode(0o755);
+            assert_eq!(full.keys().collect::<Vec<_>>(), ["locked"]);
+            assert_eq!(status(&full, "locked"), "error");
+            for (path, items) in rescans {
+                assert_eq!(items.len(), 1, "{side} {path}: {:?}", items.keys());
+                assert_unknown_in(side, &items[path], true);
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_is_absent_where_its_parent_really_is() {
+        for side in SIDES {
+            let t = Trees::new();
+            let (lacking, whole) = t.broken_and_whole(side);
+            let only = if side == "a" { "only-b" } else { "only-a" };
+            let outside = TempDir::new().unwrap();
+            for parent in ["missing", "file", "link"] {
+                put(whole, &format!("{parent}/f"), "x");
+                put(whole, &format!("{parent}/sub/f"), "x");
+            }
+            put(lacking, "file", "x");
+            put(outside.path(), "f", "x");
+            symlink(outside.path(), lacking.join("link")).unwrap();
+            let mut host = t.host();
+            let full = verdicts(&mut host, "");
+            for (parent, expected) in [("missing", only), ("file", "kind"), ("link", "kind")] {
+                assert_eq!(status(&full, parent), expected, "{side} {parent}");
+                for path in [format!("{parent}/f"), format!("{parent}/sub"), format!("{parent}/sub/f")] {
+                    let items = verdicts(&mut host, &path);
+                    assert_eq!(items.len(), 1, "{side} {path}: {:?}", items.keys());
+                    assert_eq!(status(&items, &path), only, "{side} {path}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_is_not_absent_where_the_listing_broke_off() {
+        for side in SIDES {
+            for dir in ["", "d/"] {
+                let t = Trees::new();
+                let (broken, whole) = t.broken_and_whole(side);
+                let at = |name: &str| format!("{dir}{name}");
+                both(&t, &at("a-same"), "x");
+                put(broken, &at("a-changed"), "x");
+                put(whole, &at("a-changed"), "y");
+                put(broken, &at("a-only"), "x");
+                // Beyond the break: the listing does not say which exist.
+                put(broken, &at(walk::TEST_BREAK), "");
+                both(&t, &at("z-same"), "x");
+                both(&t, &at("z-dir/f"), "x");
+                put(broken, &at("z-unseen"), "x");
+                put(whole, &at("z-only"), "x");
+                let mut host = t.host();
+                let full = verdicts(&mut host, "");
+                let own = dir.trim_end_matches('/');
+                assert_eq!(status(&full, own), "error");
+                assert_eq!(full[own].message.as_deref(), Some("some entries could not be read: broken off"));
+                assert_eq!(status(&full, &at("a-changed")), "changed");
+                assert_eq!(status(&full, &at("a-only")), if side == "a" { "only-a" } else { "only-b" });
+                for name in ["z-same", "z-dir", "z-only"] {
+                    assert_unknown_in(side, &full[&at(name)], true);
+                }
+                assert_eq!(full.len(), 6, "{:?}", full.keys());
+                for (path, item) in full.iter().filter(|(path, _)| *path != own) {
+                    let items = verdicts(&mut host, path);
+                    assert_eq!(items.len(), 1, "{side} {path}: {:?}", items.keys());
+                    assert_eq!(&items[path], item, "a rescan gives the same verdict");
+                }
+                assert!(verdicts(&mut host, &at("a-same")).is_empty(), "read on both sides");
+                let unseen = at("z-unseen");
+                assert_unknown_in(side, &verdicts(&mut host, &unseen)[&unseen], false);
+            }
+        }
+    }
+
+    #[test]
+    fn a_listing_that_fails_at_its_first_entry_is_an_unreadable_directory() {
+        for side in SIDES {
+            for dir in ["", "d/"] {
+                let t = Trees::new();
+                let (broken, whole) = t.broken_and_whole(side);
+                let at = |name: &str| format!("{dir}{name}");
+                put(broken, &at(walk::TEST_BREAK), "");
+                both(&t, &at("z-same"), "x");
+                put(whole, &at("z-only"), "x");
+                let mut host = t.host();
+                let result = host.call_stream::<Item>(compare("")).unwrap();
+                let own = dir.trim_end_matches('/');
+                // `split` checks that the directory has no `done` as well.
+                let (full, _) = split(result);
+                assert_eq!((status(&full, own), full[own].message.as_deref()), ("error", Some("broken off")));
+                assert!(!full.keys().any(|p| p.contains("z-")), "{:?}", full.keys());
+                for path in [at("z-same"), at("z-only")] {
+                    assert_unknown_in(side, &verdicts(&mut host, &path)[&path], true);
+                }
+            }
+        }
     }
 
     fn mkfifo(path: &Path) {

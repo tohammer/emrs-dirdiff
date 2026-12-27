@@ -112,7 +112,8 @@ Requests:
 | Request | Answer |
 |---|---|
 | `(:compare :path P :by :content\|:size-time :ignore-files BOOL :whitespace BOOL :hidden BOOL)` | A stream of entries (below) for the subtree at relative path `P` (`""` is the whole comparison). A new `:compare` cancels a running one of the same instance. The results of `P` replace those stored for `P` |
-| `(:same :dir P)` | The identical entries other than directories directly in directory `P`, as a list of entries with status `"same"` and both `:a` and `:b`, sorted by name; `nil` (the empty list) for an unknown directory. Directories present on both sides are known from their `done` items |
+| `(:same :dir P :below BOOL)` | The identical entries other than directories directly in directory `P`, as a list of entries with status `"same"` and both `:a` and `:b`, sorted by name; `nil` (the empty list) for an unknown directory. With `:below t` (default nil) also those of every directory below `P`. Directories present on both sides are known from their `done` items |
+| `(:digest :side :a\|:b :paths (P...))` | The digests, as in `:digest` below, of the directories `P` on that side as they are now, a list of strings; `nil` for one that cannot be found |
 | `(:cancel)` | Answers `nil`. Stops a running comparison; its stream ends with status `failed` and the error `(:kind service :message "cancelled" :data nil)` (emrs gives the module no way to end a stream `cancelled`; a stream cancelled from Elisp with `emrs-cancel` ends `cancelled` as usual). A stream stopped by a newer `:compare` ends the same way |
 
 `:by` takes the keywords `:content` and `:size-time`; the three options
@@ -128,7 +129,10 @@ Stream items are plists. Keys whose value would be `nil` are left out, so
  :a (:size 4100 :mtime 1760400000.0)   ; left out when absent
  :b (:size 4300 :mtime 1760403600.0)
  :lines (12 4)                ; a list (ADDED REMOVED), for changed text files; left out otherwise
- :files 2                     ; for a directory present on one side: files below it
+ :files 5                     ; for a directory present on one side: every entry below it that is not a directory, also ignored and hidden ones and those in .git
+ :skipped 3                   ; for the same: those of :files that a comparison skips (ignored, hidden with :hidden nil, in .git); left out when 0
+ :unreadable 1                ; for the same: directories in it that could not be read whole, so :files is a lower bound; left out when 0
+ :digest "9f0c2a417be35d68"   ; for the same: digest of the names, kinds, sizes, times and link targets below it, skipped entries included
  :same 37                     ; for done: identical files below this directory
  :message "Permission denied") ; for error
 ```
@@ -139,17 +143,27 @@ is the kind on side A. A `done` item has only `:path`, `:kind`,
 `:status` and `:same`.
 
 - `changed`: present on both sides with the same kind, contents differ.
-- `only-a`, `only-b`: present on one side. A directory present on one side
-  is one item with `:files`; the module does not send its contents.
+- `only-a`, `only-b`: present on one side, and known to be absent on the
+  other: its directory there was listed to the end or does not exist. A
+  directory present on one side is one item with `:files`; the module does
+  not send its contents.
 - `kind`: a file on one side, a directory or link on the other.
-- `error`: an entry that could not be read on either side.
+- `error`: an entry that could not be read on one side or both. Also an
+  entry found on one side while the other side cannot tell whether it has
+  it, because its root or a parent directory cannot be read or a listing
+  broke off ("cannot tell whether it is in A: …"); the side that has it is
+  in `:a` or `:b`. `:kind` `"dir"` means a directory on both sides; an
+  entry that is a directory on the one side that could be read has no
+  `:kind`, nor has one that neither side showed.
 - `done`: a directory present on both sides whose whole subtree is
   finished, with the number of identical files below it. Elisp uses it to
   replace the "comparing…" marker of that directory. A directory that
   cannot be listed as a whole gets an `error` item instead of `done`. A
-  directory where only some entries could not be read gets an `error` item
-  ("some entries could not be read: …") and, once finished, a `done`;
-  Elisp shows it as a normal directory with `!` and the message.
+  directory whose listing broke off after some entries gets an `error`
+  item ("some entries could not be read: …") and, once finished, a `done`;
+  Elisp shows it as a normal directory with `!` and the message. The
+  entries missing from the broken listing are `error` items, never
+  one-sided.
 - The last item is `(:summary t :files N :seconds S)`: N is the number
   of entries examined, S a float.
 
@@ -185,7 +199,10 @@ Identical files are never sent as items.
   another buffer's: one thread per CPU (4 when the count is unknown).
 - Paths in requests are relative to the roots. A request with `..`, an
   absolute path or another component that leaves the roots is refused.
-  A rescan never reads through a parent that is not a real directory.
+  A rescan never reads through a parent that is not a real directory: the
+  entry is absent on a side where a parent is missing, a symbolic link or
+  a file. Where a root is gone or no directory any more, or a parent
+  cannot be examined or read, the entry is an `error`.
 - Symbolic links are not followed; two links are the same when their
   targets are the same string. Other special files are the same when their
   kinds match.
@@ -204,7 +221,10 @@ roots, the counts per status (`12 changed · 3 only in A · 5 only in B · 847
 same (hidden)`) and, while running, the differences found so far, the
 elapsed time and a stop hint (the module sends no total and no running
 count of files, so there is no percentage). The mode line shows the comparison method, whether ignore files
-apply, and the time taken.
+apply, and the time taken. While any path has not been compared to the end
+(a stopped or failed comparison, rescans dropped by a stop), the header
+says "Incomplete" instead of claiming a complete result, also after a later
+rescan of another path has finished.
 
 The result model is a hash table from relative path to entry, filled from
 the stream batches. A directory's status is computed from its descendants:
@@ -266,7 +286,7 @@ and `I` for ignored files, where `i` alone toggles the ignore files.
 ### Actions
 
 Copying and deleting run in Elisp with Emacs's file functions
-(`copy-file`, `copy-directory`, `delete-file`, `delete-directory`), so
+(`copy-file`, `delete-file`, `delete-directory`), so
 `delete-by-moving-to-trash` applies and nothing needs a second
 implementation. A copy of a large directory blocks Emacs while it runs;
 moving copies into the module is out of scope for version 1.
@@ -274,28 +294,52 @@ moving copies into the module is out of scope for version 1.
 An action works only on what the comparison showed (ADR 0002):
 
 - The paths acted on are the marked entries, or the entry at point, that
-  the model knows with a difference status. Identical entries are left
-  out of actions (reported as "identical"). Entries still being compared, and marks on paths the model does not
-  know, are refused with a message.
+  the model knows. Copying leaves out identical entries (reported as
+  "identical"). `D` deletes them, and the question names them: "N
+  identical" in the first line, "identical" after the entry; a directory
+  only when it has been compared to the end. Entries still being
+  compared, and marks on paths the model does not know, are refused with
+  a message.
+- The filters do not limit an action. While one is active, the question
+  says how many of the entries that the action takes along it hides ("12
+  hidden by the filter"), and which operations they belong to. An entry is
+  a difference or an identical entry, on the side acted on; one that is
+  deleted on both sides counts once. Nothing is said when none is hidden.
 - Copying an entry present on both sides that is a directory copies the
   differences listed below it, entry by entry (changed files, entries
   only on the source side, kind clashes), never the directory as a whole.
   Ignored, hidden and identical files are not touched.
 - A one-sided entry is copied whole to the other side
-  (`copy-directory` into a path that does not exist yet). Symbolic links
-  are copied as links, never followed.
-- A kind clash at the target is replaced: the target is deleted (to the
-  trash when `delete-by-moving-to-trash` is set) and the source copied.
+  (into a path that does not exist yet), with modes and times. Symbolic
+  links are copied as links, never followed. Special files in it are left
+  out and reported.
+- A kind clash at the target is replaced: the source is copied, then the
+  target deleted (to the trash when `delete-by-moving-to-trash` is set).
+- Every copy is made under a temporary name beside the target and renamed
+  into place when it is complete. An entry that fails, or is stopped with
+  `C-g`, leaves its target as it was (ADR 0005).
 - Before each operation, the entry on disk is checked against the
-  comparison: same kind on each side involved, and for files the same
-  size and modification time. Every component of the target's parent
+  comparison: same kind on each side involved, and for files, links and
+  kind differences the same size and modification time. What is deleted
+  must be as it was when the question was asked, a directory with
+  everything in it. Every component of the target's parent
   directory must be a real directory inside the root, not a symbolic
-  link. An entry that fails a check is skipped and reported as changed
-  since the comparison.
+  link, and each root the same directory as at the last full comparison
+  (not an empty mount point). A one-sided entry is deleted only when the
+  other root is there and the entry is absent in it. An entry that fails a
+  check is skipped and reported with the reason.
+- A directory that was read only in part, or holds an entry that could not
+  be compared, is not deleted: what is unknown on one side may be the only
+  copy on the other.
 - Relative paths are joined to the root without `~` expansion.
 - The confirmation lists the operations (up to ten, then a count), names
   the direction or side, and states separately how many existing files
-  will be overwritten and how many entries replaced (deleted first).
+  will be overwritten and how many entries replaced (deleted). For
+  directories to be deleted it counts the files on disk that the
+  comparison did not show ("not in the comparison"), and those that a
+  one-sided directory's row counts without saying that they are ignored or
+  hidden, and says when what the comparison showed has changed since. It
+  counts the directories in them that cannot be read.
   One question for the whole action.
 - An action stops at the first error, reports how many operations were
   done, and rescans every affected path. `C-g` during an action reports
