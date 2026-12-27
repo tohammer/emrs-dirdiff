@@ -2710,6 +2710,19 @@ been compared: what could not be read on one side may be the only copy."
                  emrs-dirdiff--items)
         (format "%s in it could not be compared" (car (sort errors #'string<))))))))
 
+(defun emrs-dirdiff--identical-p (entry)
+  "Non-nil when the comparison found ENTRY identical on both sides.
+A directory must have been compared to the end, or something in it may
+still differ."
+  (let ((path (plist-get entry :path)))
+    (and (eq (plist-get entry :status) 'same)
+         (or (plist-get entry :item)
+             (and (gethash path emrs-dirdiff--done)
+                  (cl-notany (lambda (p) (or (emrs-dirdiff--at-or-below-p p path)
+                                             (emrs-dirdiff--at-or-below-p path p)))
+                             emrs-dirdiff--incomplete)))
+         t)))
+
 (defun emrs-dirdiff--plan-delete (entries choice)
   "Return (OPS . LEFT-OUT) to delete ENTRIES.
 CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
@@ -2725,7 +2738,7 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
             (setq sides (pcase choice (?a '(a)) (?b '(b)) (_ '(a b)))))
           (dolist (side sides)
             (push (append (list :op 'delete :path path :target path :item item :side side
-                                :identical (eq (plist-get entry :status) 'same)
+                                :identical (emrs-dirdiff--identical-p entry)
                                 :hidden (if item
                                             (emrs-dirdiff--hidden-item path item)
                                           (emrs-dirdiff--hidden-below path side)))

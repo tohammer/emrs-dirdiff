@@ -1958,6 +1958,31 @@ nothing is left in it."
         (should (string-suffix-p "changed since the comparison)"
                                  (emrs-dirdiff-test--delete-row "d" ?a)))))))
 
+(ert-deftest emrs-dirdiff-test-question-identical-only-when-compared ()
+  "A directory that was not compared to the end is not called identical."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (dolist (name '("d/x" "d/sub/y"))
+        (dolist (dir (list a b)) (emrs-dirdiff-test--put dir name "same")))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A; identical)"))
+      ;; A rescan of it, of something in it or above it did not finish.
+      (dolist (path '("d" "d/sub" ""))
+        (setq emrs-dirdiff--incomplete (list path))
+        (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A)")))
+      (setq emrs-dirdiff--incomplete (list "dx" "other"))
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A; identical)"))
+      ;; Stopped before `d' was finished, but after `d/sub'.
+      (setq emrs-dirdiff--incomplete nil)
+      (remhash "d" emrs-dirdiff--done)
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A)"))
+      (should (equal (emrs-dirdiff-test--delete-row "d/sub" ?a) "  d/sub (A; identical)"))
+      (should-not (string-search "identical"
+                                 (progn (emrs-dirdiff-test--goto "d")
+                                        (emrs-dirdiff-test--answering nil ?a
+                                          (emrs-dirdiff-delete)
+                                          (car emrs-dirdiff-test--prompts))))))))
+
 (ert-deftest emrs-dirdiff-test-unshown-files-after-single-rescans ()
   "Rescans of single entries keep the counts right that the question uses."
   (emrs-dirdiff-test--with-trees (_root a b buffer)

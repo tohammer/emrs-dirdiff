@@ -296,7 +296,8 @@ An action works only on what the comparison showed (ADR 0002):
 - The paths acted on are the marked entries, or the entry at point, that
   the model knows. Copying leaves out identical entries (reported as
   "identical"). `D` deletes them, and the question names them: "N
-  identical" in the first line, "identical" after the entry. Entries still
+  identical" in the first line, "identical" after the entry; a directory only when it has been compared
+  to the end. Entries still
   being compared, and marks on paths the model does not know, are refused
   with a message.
 - The filters do not limit an action. While one is active, the question
