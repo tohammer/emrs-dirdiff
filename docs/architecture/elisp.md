@@ -177,8 +177,9 @@ only the number of files is known, so files gone could hide new ones; its
 `:digest`); without an answer it counts as changed. Names that are not
 UTF-8 are matched by what the module makes of them (`emrs-dirdiff--lossy`),
 each item for one file only. The question names the unknown files and says
-"changed since the comparison". When the operation runs, `:seen` must still
-hold.
+"changed since the comparison". It also names the `:skipped` files of a
+one-sided directory, which the row counts but does not tell apart. When the
+operation runs, `:seen` must still hold.
 `emrs-dirdiff--delete-refusal` refuses to delete
 an `error` entry and a directory with one below it; a directory read in
 part is told from one not read at all by its `done` item

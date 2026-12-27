@@ -97,12 +97,6 @@ decision or were found while fixing.
 - **To decide: actions on a directory ignore the active filter;** marks on
   hidden rows act too. Recommended: only visible entries; else say "N
   hidden by the filter" in the question.
-- **To decide: `:files` of a one-sided directory is too low**
-  (`count_files` in `src/walk.rs`). It leaves out ignored, `.git`, hidden
-  and unreadable files, which actions take along; the question of an
-  action counts them since the fix, the row does not. Recommended: count
-  everything and report unreadable subdirectories; else change the spec
-  text.
 - **An unmounted disk that leaves an empty mount point** looks like an
   empty root to a full comparison, so everything is one-sided. Actions
   compare the root's inode and device with those of the last full

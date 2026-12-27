@@ -54,12 +54,14 @@ chain) and pairs entries by name. Special files are told apart
 (`Kind::Other(Special)`: fifo, socket, block or character device, through
 `std::os::unix::fs::FileTypeExt`; one unknown kind elsewhere). Two of the
 same kind are the same, different kinds have status `kind`; Lisp sees
-`:kind "other"` for all of them. `count_files` counts the files of a
-one-sided directory. `digest` hashes the names, kinds,
-sizes, modification times and link targets in it, for the item's `:digest`,
-including what comparisons skip; the request `:digest` repeats it when
-Elisp asks before a deletion. It leaves out permissions, link counts and
-the times of directories, which change without a change of the contents (a
+`:kind "other"` for all of them. One walk, `contents`, looks at a one-sided
+directory. It counts all files, also those that comparisons skip, because
+actions take them along (`:files`), how many of these are skipped
+(`:skipped`) and the directories that cannot be read whole (`:unreadable`).
+It also makes a digest of the names, kinds, sizes, modification times and
+link targets (`:digest`); the request `:digest` repeats it when Elisp asks
+before a deletion. The digest leaves out permissions, link counts and the
+times of directories, which change without a change of the contents (a
 `chmod`, another hard link removed, an Emacs lock file that came and went);
 the newest ctime would report all of these. The price: an edit that keeps
 the size and the modification time is not noticed. `find_lossy` finds the

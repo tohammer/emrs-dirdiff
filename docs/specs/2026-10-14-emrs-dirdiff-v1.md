@@ -129,7 +129,9 @@ Stream items are plists. Keys whose value would be `nil` are left out, so
  :a (:size 4100 :mtime 1760400000.0)   ; left out when absent
  :b (:size 4300 :mtime 1760403600.0)
  :lines (12 4)                ; a list (ADDED REMOVED), for changed text files; left out otherwise
- :files 2                     ; for a directory present on one side: files below it
+ :files 5                     ; for a directory present on one side: every entry below it that is not a directory, also ignored and hidden ones and those in .git
+ :skipped 3                   ; for the same: those of :files that a comparison skips (ignored, hidden with :hidden nil, in .git); left out when 0
+ :unreadable 1                ; for the same: directories in it that could not be read whole, so :files is a lower bound; left out when 0
  :digest "9f0c2a417be35d68"   ; for the same: digest of the names, kinds, sizes, times and link targets below it, skipped entries included
  :same 37                     ; for done: identical files below this directory
  :message "Permission denied") ; for error
@@ -326,7 +328,9 @@ An action works only on what the comparison showed (ADR 0002):
   the direction or side, and states separately how many existing files
   will be overwritten and how many entries replaced (deleted). For
   directories to be deleted it counts the files on disk that the
-  comparison did not show, and says when what it showed has changed since.
+  comparison did not show ("not in the comparison"), and those that a
+  one-sided directory's row counts without saying that they are ignored or
+  hidden, and says when what the comparison showed has changed since.
   One question for the whole action.
 - An action stops at the first error, reports how many operations were
   done, and rescans every affected path. `C-g` during an action reports

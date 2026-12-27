@@ -165,6 +165,11 @@ A    only-a.txt             1
 B    onlyb/                 2 files
 ```
 
+The row of a directory on one side counts every file in it, also ignored
+and hidden ones and those in `.git`, because copying or deleting it takes
+them along. When a directory in it cannot be read, the row says so, and
+the count is a lower bound: `at least 2 files (1 directory unreadable)`.
+
 The section view (`v` toggles it, `emrs-dirdiff-default-view` sets the
 first one) groups the same results into the sections Changed, Only in A,
 Only in B, Kind differs, Errors and Same, each a flat list of relative
@@ -281,11 +286,13 @@ overwritten, 1 directory replaced (deleted)`. For a directory that is
 deleted or replaced, it counts the files on disk and names those the
 comparison did not show, for example `build (A; 3 files in it not in the
 comparison)`: ignored and hidden files, those in `.git`, files added
-since, and everything in the directory of a kind difference. It says
-"changed since the comparison" when files that the comparison did show
-were edited, renamed or removed since; `g` shows how. It is
-`yes-or-no-p` whenever anything is overwritten, replaced or deleted,
-else `y-or-n-p`.
+since, and everything in the directory of a kind difference. The files
+that the row of a directory on one side counts are known; those of them
+that are ignored, hidden or in `.git` are named apart, as in `build (A;
+2 ignored or hidden files in it)`. The question says "changed since the
+comparison" when files that the comparison did show were edited, renamed
+or removed since; `g` shows how. It is `yes-or-no-p` whenever anything
+is overwritten, replaced or deleted, else `y-or-n-p`.
 
 Before each operation the entry is checked on disk against the
 comparison: the same kind on each side involved and, for files, links

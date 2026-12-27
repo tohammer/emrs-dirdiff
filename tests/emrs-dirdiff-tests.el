@@ -1712,13 +1712,22 @@ nothing is left in it."
                   (emrs-dirdiff-test--answering nil side
                     (emrs-dirdiff-delete)
                     (car emrs-dirdiff-test--prompts))))
-        ;; The row says "0 files".
-        (should (eql (plist-get (gethash "one" emrs-dirdiff--items) :files) 0))
+        ;; The row counts them but does not say that they are ignored.
+        (should (string-match-p "^A    one/ +2 files$"
+                                (string-join (emrs-dirdiff-test--body buffer) "\n")))
         (should (equal (question "one" nil)
-                       "Delete 1 entry (1 in A), 1 directory with everything in it, 2 files not in the comparison:\n  one (A; 2 files in it not in the comparison)\nProceed? "))
+                       "Delete 1 entry (1 in A), 1 directory with everything in it, 2 ignored or hidden files:\n  one (A; 2 ignored or hidden files in it)\nProceed? "))
         ;; Added since the comparison.
         (emrs-dirdiff-test--put a "one/new" "n")
-        (should (string-match-p "one (A; 3 files in it" (question "one" nil)))
+        (should (equal (question "one" nil)
+                       "Delete 1 entry (1 in A), 1 directory with everything in it, 1 file not in the comparison, 2 ignored or hidden files, 1 changed since the comparison:\n  one (A; 1 file in it not in the comparison; 2 ignored or hidden files in it; changed since the comparison)\nProceed? "))
+        ;; A directory on one side in one on both sides.
+        (emrs-dirdiff-test--put a "both/sub/z.log" "ignored")
+        (emrs-dirdiff--rescan-paths '("both/sub"))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (string-search
+                 "both (A; 1 file in it not in the comparison; 1 ignored or hidden file in it)"
+                 (question "both" ?a)))
         ;; The contents of the directory of a kind difference were not listed.
         (should (string-match-p "both (A; 1 file in it" (question "both" ?a)))
         (should (string-match-p "both (B; 1 file in it" (question "both" ?b)))
@@ -1778,6 +1787,23 @@ nothing is left in it."
           (should (equal (row "d" nil) "  d (A)"))
           (delete-file (concat a "/d/1-new"))
           (should (equal (row "d" nil) "  d (A; changed since the comparison)")))))))
+
+(ert-deftest emrs-dirdiff-test-one-sided-count-is-a-lower-bound ()
+  "The row of a one-sided directory says when it could not all be counted."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (dolist (name '("d/x" "d/y" "d/p/z" "d/q/z"))
+          (emrs-dirdiff-test--put a name "x"))
+        (emrs-dirdiff-test--put b "e/p/z" "x")
+        (dolist (dir (list (concat a "/d/p") (concat a "/d/q") (concat b "/e/p")))
+          (set-file-modes dir 0)))
+    (let ((body (emrs-dirdiff-test--body buffer)))
+      (should (member "A    d/                     at least 2 files (2 directories unreadable)" body))
+      (should (member "B    e/                     at least 0 files (1 directory unreadable)" body)))
+    (with-current-buffer buffer
+      (should (equal (emrs-dirdiff-test--delete-row "d" nil)
+                     "  d (A; part of it cannot be read)")))))
 
 (defun emrs-dirdiff-test--delete-row (path side)
   "What the question of `D' says about PATH on SIDE; nothing is deleted."

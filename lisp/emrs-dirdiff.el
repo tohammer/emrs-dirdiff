@@ -797,7 +797,12 @@ It is a fresh string: rendering adds properties to it in place."
              ((eq status 'kind)
               (format "kind differs (A: %s)" (or (plist-get item :kind) "?")))
              ((plist-get item :files)
-              (emrs-dirdiff--plural (plist-get item :files) "file"))
+              (let ((files (emrs-dirdiff--plural (plist-get item :files) "file"))
+                    (unreadable (plist-get item :unreadable)))
+                (if unreadable
+                    (format "at least %s (%s unreadable)" files
+                            (emrs-dirdiff--count-noun unreadable "directory" "directories"))
+                  files)))
              (t (or (emrs-dirdiff--size (or (plist-get item :a) (plist-get item :b))) "")))))
        (if (equal text "")
            text
@@ -1918,31 +1923,34 @@ It must not change while a question is open."
       (emrs-error nil))))
 
 ;; A question about a directory names what the comparison did not show:
-;; UNSHOWN is (FILES . CHANGED), how many files it does not know, and
-;; whether what it knows has changed since.
+;; UNSHOWN is (FILES SKIPPED CHANGED), how many files it does not know,
+;; how many it only counted because it skips them, and whether what it
+;; knows has changed since.
 
 (defun emrs-dirdiff--unshown-one-sided (side directories)
   "Return UNSHOWN for DIRECTORIES, a list of (ITEM . ENTRIES) on SIDE.
 ITEM is that of a one-sided directory, ENTRIES what is in it now.  Its
 files are known by number only; the digest of names, sizes and times that
 the module sent tells whether they are still the same.  Older modules do
-not send one."
+not send one, and do not count the files they skip."
   (let* ((asked (cl-remove-if-not (lambda (dir) (plist-get (car dir) :digest)) directories))
          (digests (and asked
                        (emrs-dirdiff--ask-module
                         (list :digest :side (if (eq side 'a) :a :b)
                               :paths (mapcar (lambda (dir) (plist-get (car dir) :path)) asked)))))
          (files 0)
+         (skipped 0)
          (changed nil))
     (pcase-dolist (`(,item . ,entries) directories)
       (let ((more (- (emrs-dirdiff--survey-files entries) (or (plist-get item :files) 0))))
         (cl-incf files (max 0 more))
+        (cl-incf skipped (or (plist-get item :skipped) 0))
         ;; Without an answer it counts as changed.
         (when (if (plist-get item :digest)
                   (not (equal (pop digests) (plist-get item :digest)))
                 (< more 0))
           (setq changed t))))
-    (cons files changed)))
+    (list files skipped changed)))
 
 (defconst emrs-dirdiff--not-utf-8 "[\ufffd\x3fff80-\x3fffff]+"
   "Matches bytes of a file name that are not UTF-8, and what replaces them.
@@ -2019,13 +2027,15 @@ Each is looked up by name among the items and the identical entries."
             (setq changed t))))))
     (pcase-let* ((directories nil)
                  (_ (maphash (lambda (_ dir) (push dir directories)) one-sided))
-                 (`(,more . ,other) (emrs-dirdiff--unshown-one-sided side directories)))
-      (cons (+ files more) (or changed other)))))
+                 (`(,more ,skipped ,other)
+                  (emrs-dirdiff--unshown-one-sided side directories)))
+      (list (+ files more) skipped (or changed other)))))
 
 (defun emrs-dirdiff--unshown (path side item entries)
   "Return UNSHOWN for the directory PATH with ITEM, now ENTRIES on SIDE.
-Files not shown are ignored, hidden, in a `.git' directory or new, or in
-the directory of a kind difference, which is not listed."
+Files not known are new or in the directory of a kind difference, which
+is not listed, and in a directory on both sides those it skips: ignored,
+hidden or in a `.git' directory."
   (cond
    ((null entries) (list 0))
    ((null item) (emrs-dirdiff--unshown-both-sides path side entries))
@@ -2042,16 +2052,27 @@ See the commentary of this section."
     (list :seen seen
           :unshown (emrs-dirdiff--unshown path side item (cdr seen)))))
 
-(defun emrs-dirdiff--unshown-files (ops)
-  "Return how many files OPS delete that the comparison did not show."
-  (apply #'+ (mapcar (lambda (op) (or (car (plist-get op :unshown)) 0)) ops)))
+(defun emrs-dirdiff--unshown-totals (ops)
+  "Return notes on the files OPS delete unseen, a list of strings."
+  (cl-flet ((total (n)
+              (apply #'+ (mapcar (lambda (op) (or (nth n (plist-get op :unshown)) 0)) ops))))
+    (let ((files (total 0))
+          (skipped (total 1)))
+      (delq nil (list (and (> files 0)
+                           (format "%s not in the comparison"
+                                   (emrs-dirdiff--plural files "file")))
+                      (and (> skipped 0)
+                           (emrs-dirdiff--plural skipped "ignored or hidden file")))))))
 
 (defun emrs-dirdiff--unshown-text (op)
   "Return what a question says about files OP deletes unseen, or \"\"."
-  (pcase-let ((`(,files . ,changed) (plist-get op :unshown)))
+  (pcase-let ((`(,files ,skipped ,changed) (plist-get op :unshown)))
     (concat (if (and files (> files 0))
                 (format "; %s in it not in the comparison"
                         (emrs-dirdiff--plural files "file"))
+              "")
+            (if (and skipped (> skipped 0))
+                (format "; %s in it" (emrs-dirdiff--plural skipped "ignored or hidden file"))
               "")
             (if changed "; changed since the comparison" "")
             (if (cl-find 'unreadable (cdr (plist-get op :seen)) :key #'cadr)
@@ -2546,7 +2567,7 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
          (replaced (cl-remove-if-not (lambda (op) (eq (plist-get op :op) 'replace)) ops))
          (noun (emrs-dirdiff--kind-noun
                 (mapcar (lambda (op) (caar (plist-get op :seen))) replaced)))
-         (unshown (emrs-dirdiff--unshown-files replaced))
+         (unshown (emrs-dirdiff--unshown-totals replaced))
          (effects (delq nil
                         (list (and (> overwritten 0)
                                    (format "%s overwritten"
@@ -2555,9 +2576,9 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
                                    (format "%s replaced (deleted%s)"
                                            (emrs-dirdiff--count-noun (length replaced)
                                                                      (car noun) (cadr noun))
-                                           (if (> unshown 0)
-                                               (format ", with %s not in the comparison"
-                                                       (emrs-dirdiff--plural unshown "file"))
+                                           (if unshown
+                                               (concat ", with "
+                                                       (mapconcat #'identity unshown ", "))
                                              "")))))))
     (format "Copy %s %s%s:\n%s%s\nProceed? "
             (emrs-dirdiff--count-noun (length ops) "entry" "entries")
@@ -2654,8 +2675,7 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
         (dirs (cl-count-if (lambda (op)
                              (equal (caar (plist-get op :seen)) "dir"))
                            ops))
-        (unshown (emrs-dirdiff--unshown-files ops))
-        (changed (cl-count-if (lambda (op) (cdr (plist-get op :unshown))) ops)))
+        (changed (cl-count-if (lambda (op) (nth 2 (plist-get op :unshown))) ops)))
     (format "Delete %s (%s)%s%s%s:\n%s%s\nProceed? "
             (emrs-dirdiff--count-noun (length ops) "entry" "entries")
             (mapconcat #'identity
@@ -2666,9 +2686,8 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
                 (format ", %s with everything in it"
                         (emrs-dirdiff--count-noun dirs "directory" "directories"))
               "")
-            (if (> unshown 0)
-                (format ", %s not in the comparison" (emrs-dirdiff--plural unshown "file"))
-              "")
+            (mapconcat (lambda (note) (concat ", " note))
+                       (emrs-dirdiff--unshown-totals ops) "")
             (if (> changed 0)
                 (format ", %d changed since the comparison" changed)
               "")

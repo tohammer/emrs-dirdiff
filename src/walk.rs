@@ -425,76 +425,113 @@ pub(crate) fn rules_along_with(root: &Path, rel: &Path, opts: &Options, global: 
     (rules, Parent::Real)
 }
 
-/// Count the entries other than directories below `dir`, one side only,
-/// listed as [`list_level`] lists them (`.git` skipped, hidden names per
-/// `opts`) and filtered by that side's ignore rules; `rules` are those of
-/// `dir` itself. Unreadable directories contribute nothing. Stops early,
-/// returning the count so far, once `cancelled` returns true.
-pub fn count_files(dir: &Path, rules: &Rules, opts: &Options, cancelled: &dyn Fn() -> bool) -> u64 {
-    let mut count = 0;
-    for (name, side) in list_side(dir, opts).entries {
-        if cancelled() {
-            break;
-        }
-        let path = dir.join(&name);
-        let is_dir = kind_of(&side) == Some(Kind::Dir);
-        if opts.ignore_files && rules.is_ignored(&path, is_dir) {
-            continue;
-        }
-        if is_dir {
-            count += count_files(&path, &rules.child(&path, opts), opts, cancelled);
-        } else {
-            count += 1;
-        }
-    }
-    count
+/// What is in a directory and below it. Everything counts, also what a
+/// comparison skips, because actions take it along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    /// Entries other than directories. Of a directory that cannot be read
+    /// whole, only what was seen.
+    pub files: u64,
+    /// Those of `files` that a comparison skips: in `.git`, ignored, hidden.
+    pub skipped: u64,
+    /// Directories that cannot be read whole; with any, `files` is a lower
+    /// bound.
+    pub unreadable: u64,
+    /// A digest of the names, kinds, sizes, modification times and link
+    /// targets. Permissions, link counts and the times of directories are
+    /// not in it: they change without a change of the contents. An edit that
+    /// keeps the size and sets the time back goes unnoticed. What cannot be
+    /// read counts as such. Only digests of the same build are comparable.
+    pub digest: String,
 }
 
-/// A digest of what is in `dir` and below it: names, kinds, sizes,
-/// modification times and link targets. Everything counts, also what a
-/// comparison skips (`.git`, ignored and hidden entries). Permissions, link
-/// counts and the times of directories do not: they change without a change
-/// of the contents. An edit that keeps the size and sets the time back goes
-/// unnoticed. What cannot be read counts as such.
-///
-/// Only digests made by the same build are comparable. None once
-/// `cancelled` returns true.
+/// Walk `dir`, a directory with these `rules` (built for `dir` itself). None
+/// once `cancelled` returns true.
+pub fn contents(dir: &Path, rules: &Rules, opts: &Options, cancelled: &dyn Fn() -> bool) -> Option<Contents> {
+    let mut walk = ContentsWalk { opts, cancelled, files: 0, skipped: 0, unreadable: 0, hasher: DefaultHasher::new() };
+    walk.dir(dir, Some(rules)).then(|| Contents {
+        files: walk.files,
+        skipped: walk.skipped,
+        unreadable: walk.unreadable,
+        digest: format!("{:016x}", walk.hasher.finish()),
+    })
+}
+
+/// The digest of [`Contents`] alone, which needs no rules.
 pub fn digest(dir: &Path, cancelled: &dyn Fn() -> bool) -> Option<String> {
-    let mut hasher = DefaultHasher::new();
-    digest_into(dir, &mut hasher, cancelled).then(|| format!("{:016x}", hasher.finish()))
+    let opts = Options { ignore_files: false, hidden: true };
+    contents(dir, &Rules::default(), &opts, cancelled).map(|contents| contents.digest)
 }
 
-fn digest_into(dir: &Path, hasher: &mut DefaultHasher, cancelled: &dyn Fn() -> bool) -> bool {
-    let entries: io::Result<Vec<_>> =
-        fs::read_dir(dir).and_then(|entries| entries.map(|entry| entry.map(|e| e.file_name())).collect());
-    // The length and the tags keep different trees from giving the same input.
-    let Ok(mut names) = entries else {
-        "unreadable".hash(hasher);
-        return !cancelled();
-    };
-    names.sort();
-    names.len().hash(hasher);
-    for name in names {
-        if cancelled() {
-            return false;
-        }
-        name.hash(hasher);
-        let path = dir.join(&name);
-        match read_meta(&path) {
-            EntrySide::Present(meta) => {
-                meta.kind.hash(hasher);
-                if meta.kind == Kind::Dir {
-                    if !digest_into(&path, hasher, cancelled) {
-                        return false;
+struct ContentsWalk<'a> {
+    opts: &'a Options,
+    cancelled: &'a dyn Fn() -> bool,
+    files: u64,
+    skipped: u64,
+    unreadable: u64,
+    hasher: DefaultHasher,
+}
+
+impl ContentsWalk<'_> {
+    /// Add `dir`; without `rules` it is skipped, and so is all below it.
+    /// False once cancelled.
+    fn dir(&mut self, dir: &Path, rules: Option<&Rules>) -> bool {
+        let mut names = Vec::new();
+        let mut whole = true;
+        match fs::read_dir(dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => names.push(entry.file_name()),
+                        Err(_) => whole = false,
                     }
-                } else {
-                    (meta.size, meta.mtime.to_bits(), meta.link_target).hash(hasher);
                 }
             }
-            EntrySide::Unreadable(_) | EntrySide::Absent => "unreadable".hash(hasher),
+            Err(_) => whole = false,
         }
+        names.sort();
+        // The length keeps different trees from giving the same input.
+        (whole, names.len()).hash(&mut self.hasher);
+        for name in names {
+            if (self.cancelled)() {
+                return false;
+            }
+            name.hash(&mut self.hasher);
+            let path = dir.join(&name);
+            let side = read_meta(&path);
+            let is_dir = kind_of(&side) == Some(Kind::Dir);
+            let rules = rules.filter(|rules| !self.skips(rules, &path, &name, is_dir));
+            match side {
+                EntrySide::Present(meta) => {
+                    meta.kind.hash(&mut self.hasher);
+                    if is_dir {
+                        let below = rules.map(|rules| rules.child(&path, self.opts));
+                        if !self.dir(&path, below.as_ref()) {
+                            return false;
+                        }
+                        continue;
+                    }
+                    (meta.size, meta.mtime.to_bits(), meta.link_target).hash(&mut self.hasher);
+                }
+                // It may be a directory with more in it.
+                EntrySide::Unreadable(_) | EntrySide::Absent => {
+                    "unreadable".hash(&mut self.hasher);
+                    whole = false;
+                }
+            }
+            self.files += 1;
+            self.skipped += u64::from(rules.is_none());
+        }
+        self.unreadable += u64::from(!whole);
+        !(self.cancelled)()
     }
-    true
+
+    /// Whether a comparison skips the entry `name` at `path`.
+    fn skips(&self, rules: &Rules, path: &Path, name: &OsStr, is_dir: bool) -> bool {
+        name == ".git"
+            || !self.opts.hidden && name.as_encoded_bytes().first() == Some(&b'.')
+            || self.opts.ignore_files && rules.is_ignored(path, is_dir)
+    }
 }
 
 /// The file at `rel` below `root`, where `rel` may have names that Elisp got
@@ -762,26 +799,54 @@ mod tests {
     }
 
     #[test]
-    fn count_files_applies_the_rules_of_its_side() {
+    fn contents_counts_everything_and_what_is_skipped() {
         let a = TempDir::new().unwrap();
         let d = a.path().join("d");
         touch(&d, "x", "");
         touch(&d, "sub/y", "");
         touch(&d, "sub/deeper/z", "");
         touch(&d, "sub/skip.tmp", "");
-        touch(&d, "sub/.gitignore", "*.tmp\n");
+        touch(&d, "sub/skip.tmp.d/kept", "");
+        touch(&d, "sub/.gitignore", "*.tmp\n*.tmp.d/\n");
         touch(&d, ".hidden", "");
         touch(&d, ".git/config", "");
+        touch(&d, ".git/refs/head", "");
         symlink("x", d.join("link")).unwrap();
         let rules = Rules::root_with(a.path(), &OPTS, false).child(&d, &OPTS);
-        let never = || false;
-        // x, link, .hidden, sub/y, sub/.gitignore, sub/deeper/z
-        assert_eq!(count_files(&d, &rules, &OPTS, &never), 6);
-        let opts = Options { ignore_files: true, hidden: false };
-        assert_eq!(count_files(&d, &rules, &opts, &never), 4);
-        let opts = Options { ignore_files: false, hidden: true };
-        assert_eq!(count_files(&d, &Rules::default(), &opts, &never), 7);
-        assert_eq!(count_files(&d, &rules, &OPTS, &|| true), 0);
+        let counts = |rules: &Rules, opts: &Options| {
+            let c = contents(&d, rules, opts, &|| false).unwrap();
+            (c.files, c.skipped, c.unreadable)
+        };
+        // In .git: 2; ignored: skip.tmp, skip.tmp.d/kept.
+        assert_eq!(counts(&rules, &OPTS), (10, 4, 0));
+        // .hidden and sub/.gitignore too.
+        assert_eq!(counts(&rules, &Options { ignore_files: true, hidden: false }), (10, 6, 0));
+        assert_eq!(counts(&Rules::default(), &Options { ignore_files: false, hidden: true }), (10, 2, 0));
+        assert_eq!(contents(&d, &rules, &OPTS, &|| true), None);
+        assert_eq!(contents(&d, &rules, &OPTS, &|| false).unwrap().digest, digest(&d, &|| false).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn contents_reports_unreadable_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = TempDir::new().unwrap();
+        let d = t.path().join("d");
+        for f in ["x", "closed/y", "listed/y", "listed/z"] {
+            touch(&d, f, "");
+        }
+        let chmod = |dir: &str, mode| fs::set_permissions(d.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+        chmod("closed", 0o000);
+        chmod("listed", 0o444);
+        let found = contents(&d, &Rules::default(), &OPTS, &|| false).unwrap();
+        let privileged = fs::read_dir(d.join("closed")).is_ok();
+        chmod("closed", 0o755);
+        chmod("listed", 0o755);
+        if !privileged {
+            assert_eq!((found.files, found.unreadable), (3, 2));
+        }
+        let found = contents(&d, &Rules::default(), &OPTS, &|| false).unwrap();
+        assert_eq!((found.files, found.unreadable), (4, 0));
     }
 
     #[test]

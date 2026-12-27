@@ -110,7 +110,13 @@ pub struct Item {
     pub lines: Option<(u32, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<u64>,
-    /// For a directory on one side: [`walk::digest`].
+    /// For a directory on one side, if any: [`walk::Contents::skipped`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<u64>,
+    /// For a directory on one side, if any: [`walk::Contents::unreadable`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<u64>,
+    /// For a directory on one side: [`walk::Contents::digest`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -543,14 +549,13 @@ fn one_sided(
     let rules = rules.clone();
     submit(job, node.clone(), rel, Task::Entry(Some(Kind::Dir)), move |job| {
         let opts = &job.settings.walk;
-        // Before the count, so that a change in between shows as one later.
-        let digest = walk::digest(&path, &|| job.cancelled());
-        let files = walk::count_files(&path, &rules.child(&path, opts), opts, &|| job.cancelled());
-        if job.cancelled() {
+        let Some(found) = walk::contents(&path, &rules.child(&path, opts), opts, &|| job.cancelled()) else {
             return false;
-        }
-        item.files = Some(files);
-        item.digest = digest;
+        };
+        item.files = Some(found.files);
+        item.skipped = Some(found.skipped).filter(|n| *n > 0);
+        item.unreadable = Some(found.unreadable).filter(|n| *n > 0);
+        item.digest = Some(found.digest);
         job.emit(item);
         true
     });
