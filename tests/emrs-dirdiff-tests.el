@@ -939,8 +939,8 @@ that the instance stops, the stream is cancelled and no timer is left."
       ;; Content differs, size and time are equal.
       (emrs-dirdiff-test--put a "eq.txt" "aaaa")
       (emrs-dirdiff-test--put b "eq.txt" "bbbb")
-      (set-file-times (expand-file-name "eq.txt" a) '(1700000000 0))
-      (set-file-times (expand-file-name "eq.txt" b) '(1700000000 0))
+      (set-file-times (expand-file-name "eq.txt" a) 1700000000)
+      (set-file-times (expand-file-name "eq.txt" b) 1700000000)
       ;; Whitespace-only difference.
       (emrs-dirdiff-test--put a "ws.txt" "a b\n")
       (emrs-dirdiff-test--put b "ws.txt" "a  b\n")
@@ -1611,7 +1611,7 @@ nested kind difference is replaced."
     (delete-file (concat a "/only-a.txt"))
     (emrs-dirdiff-test--put a "only-a.txt/inside" "new")
     (emrs-dirdiff-test--put a "changed.txt" "longer contents\n")
-    (set-file-times (concat b "/deep/er/n.txt") '(1600000000 0))
+    (set-file-times (concat b "/deep/er/n.txt") 1600000000)
     (with-current-buffer buffer
       (puthash "only-a.txt" t emrs-dirdiff--marks)
       (emrs-dirdiff-test--answering t nil
@@ -2087,7 +2087,7 @@ nothing is left in it."
       (progn
         (emrs-dirdiff-test--put a "k/x" "dir")
         (emrs-dirdiff-test--put b "k" "file")
-        (set-file-times (concat b "/k") '(1600000000 0)))
+        (set-file-times (concat b "/k") 1600000000))
     (with-current-buffer buffer
       (delete-file (concat b "/k"))
       (make-symbolic-link "elsewhere" (concat b "/k"))
@@ -2105,7 +2105,7 @@ nothing is left in it."
         (make-symbolic-link "one" (concat a "/l"))
         (make-symbolic-link "two" (concat b "/l"))
         (dolist (file (list (concat a "/l") (concat b "/l")))
-          (set-file-times file '(1600000000 0) 'nofollow)))
+          (set-file-times file 1600000000 'nofollow)))
     (with-current-buffer buffer
       (make-symbolic-link "precious" (concat b "/l") t)
       (emrs-dirdiff-test--goto "l")
@@ -2386,7 +2386,7 @@ copied with its modes, times and links."
         (set-file-modes (concat a "/new/run") #o775)
         (set-file-modes (concat a "/new/sub/shared") #o666)
         (dolist (name '("run" "sub/shared" "zz" "sub"))
-          (set-file-times (concat a "/new/" name) '(1600000000 0)))
+          (set-file-times (concat a "/new/" name) 1600000000))
         (set-file-modes (concat a "/new/sub") #o750))
     (with-current-buffer buffer
       (emrs-dirdiff-test--goto "new")
@@ -2417,7 +2417,7 @@ copied with its modes, times and links."
       (progn
         (emrs-dirdiff-test--put a "f" "from a, longer")
         (set-file-modes (concat a "/f") #o750)
-        (set-file-times (concat a "/f") '(1600000000 0))
+        (set-file-times (concat a "/f") 1600000000)
         (emrs-dirdiff-test--put root "backup/f" "from b")
         (add-name-to-file (concat root "/backup/f") (concat b "/f")))
     (with-current-buffer buffer
@@ -2430,7 +2430,7 @@ copied with its modes, times and links."
       ;; Mode bits and time are those of the source, as `copy-file' keeps them.
       (should (= (file-modes (concat b "/f")) #o750))
       (should (time-equal-p (file-attribute-modification-time (file-attributes (concat b "/f")))
-                            '(1600000000 0)))
+                            1600000000))
       (should (equal (emrs-dirdiff-test--names b) '("f"))))))
 
 (ert-deftest emrs-dirdiff-test-overwrite-keeps-group ()
