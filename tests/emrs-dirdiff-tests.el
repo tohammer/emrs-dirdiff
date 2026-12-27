@@ -1983,6 +1983,33 @@ nothing is left in it."
                                           (emrs-dirdiff-delete)
                                           (car emrs-dirdiff-test--prompts))))))))
 
+(ert-deftest emrs-dirdiff-test-question-totals-unreadable-directories ()
+  "The first line counts unreadable directories, whichever lines are shown."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (dotimes (i 11)
+          (emrs-dirdiff-test--put a (format "d%02d/x" i) "x"))
+        (emrs-dirdiff-test--put a "k" "file")
+        (emrs-dirdiff-test--put b "k/p/x" "x")
+        (emrs-dirdiff-test--put b "k/q/x" "x")
+        (dolist (dir (list (concat a "/d10") (concat b "/k/p") (concat b "/k/q")))
+          (set-file-modes dir 0)))
+    (with-current-buffer buffer
+      (dotimes (i 11) (puthash (format "d%02d" i) t emrs-dirdiff--marks))
+      (emrs-dirdiff-test--answering nil nil
+        (emrs-dirdiff-delete)
+        (should (string-prefix-p
+                 "Delete 11 entries (11 in A), 11 directories with everything in it, 1 unreadable directory:\n"
+                 (car emrs-dirdiff-test--prompts)))
+        (should (string-search "\n  and 1 more\n" (car emrs-dirdiff-test--prompts))))
+      (clrhash emrs-dirdiff--marks)
+      (emrs-dirdiff-test--goto "k")
+      (emrs-dirdiff-test--answering nil nil
+        (emrs-dirdiff-copy-a-to-b)
+        (should (equal (car emrs-dirdiff-test--prompts)
+                       "Copy 1 entry A → B: 1 directory replaced (deleted, with 2 unreadable directories):\n  k (replace; part of it cannot be read)\nProceed? "))))))
+
 (ert-deftest emrs-dirdiff-test-unshown-files-after-single-rescans ()
   "Rescans of single entries keep the counts right that the question uses."
   (emrs-dirdiff-test--with-trees (_root a b buffer)

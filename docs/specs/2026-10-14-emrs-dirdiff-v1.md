@@ -338,7 +338,8 @@ An action works only on what the comparison showed (ADR 0002):
   directories to be deleted it counts the files on disk that the
   comparison did not show ("not in the comparison"), and those that a
   one-sided directory's row counts without saying that they are ignored or
-  hidden, and says when what the comparison showed has changed since.
+  hidden, and says when what the comparison showed has changed since. It
+  counts the directories in them that cannot be read.
   One question for the whole action.
 - An action stops at the first error, reports how many operations were
   done, and rescans every affected path. `C-g` during an action reports

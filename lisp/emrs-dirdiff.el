@@ -2111,16 +2111,23 @@ See the commentary of this section."
           :unshown (emrs-dirdiff--unshown path side item (cdr seen)))))
 
 (defun emrs-dirdiff--unshown-totals (ops)
-  "Return notes on the files OPS delete unseen, a list of strings."
+  "Return notes on what OPS delete unseen, a list of strings."
   (cl-flet ((total (n)
               (apply #'+ (mapcar (lambda (op) (or (nth n (plist-get op :unshown)) 0)) ops))))
     (let ((files (total 0))
-          (skipped (total 1)))
+          (skipped (total 1))
+          (unreadable (apply #'+ (mapcar (lambda (op)
+                                           (cl-count 'unreadable (cdr (plist-get op :seen))
+                                                     :key #'cadr))
+                                         ops))))
       (delq nil (list (and (> files 0)
                            (format "%s not in the comparison"
                                    (emrs-dirdiff--plural files "file")))
                       (and (> skipped 0)
-                           (emrs-dirdiff--plural skipped "ignored or hidden file")))))))
+                           (emrs-dirdiff--plural skipped "ignored or hidden file"))
+                      (and (> unreadable 0)
+                           (emrs-dirdiff--count-noun unreadable "unreadable directory"
+                                                     "unreadable directories")))))))
 
 (defun emrs-dirdiff--unshown-text (op)
   "Return what a question says about files OP deletes unseen, or \"\"."
