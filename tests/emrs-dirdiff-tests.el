@@ -2010,6 +2010,23 @@ nothing is left in it."
         (should (equal (car emrs-dirdiff-test--prompts)
                        "Copy 1 entry A → B: 1 directory replaced (deleted, with 2 unreadable directories):\n  k (replace; part of it cannot be read)\nProceed? "))))))
 
+(ert-deftest emrs-dirdiff-test-question-shown-directory-is-not-hidden ()
+  "A directory that the filter shows for an entry on the other side only."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (make-directory (concat a "/d"))
+        (emrs-dirdiff-test--put b "d/x" "x"))
+    (with-current-buffer buffer
+      (emrs-dirdiff-filter-name "x")
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A)"))
+      ;; Marked, then hidden with everything in it.
+      (puthash "d" t emrs-dirdiff--marks)
+      (emrs-dirdiff-filter-name "other")
+      (emrs-dirdiff-test--answering nil ?a
+        (emrs-dirdiff-delete)
+        (should (string-search "\n  d (A; hidden by the filter)\n"
+                               (car emrs-dirdiff-test--prompts)))))))
+
 (ert-deftest emrs-dirdiff-test-unshown-files-after-single-rescans ()
   "Rescans of single entries keep the counts right that the question uses."
   (emrs-dirdiff-test--with-trees (_root a b buffer)

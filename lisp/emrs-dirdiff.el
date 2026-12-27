@@ -1838,16 +1838,19 @@ model does not know and for entries still being compared."
   "Return the entries in DIR that exist on SIDE and that a filter hides.
 DIR is present on both sides.  Identical entries count too, also while
 `emrs-dirdiff-toggle-same' does not show them: the filter would hide them.
-A directory without entries is one itself."
+A directory without entries there is one itself, unless the filter shows
+it for an entry on the other side."
   (when (emrs-dirdiff--filter-active-p)
     (let ((other (if (eq side 'a) "only-b" "only-a"))
           (any nil)
           (hidden nil))
       (cl-labels
           ((look (path item)
-             (unless (equal (plist-get item :status) other)
-               (setq any t
-                     hidden (nconc (emrs-dirdiff--hidden-item path item) hidden))))
+             (let ((filtered (emrs-dirdiff--hidden-item path item)))
+               (if (equal (plist-get item :status) other)
+                   (unless filtered (setq any t))
+                 (setq any t
+                       hidden (nconc filtered hidden)))))
            (walk (dir)
              (dolist (child (emrs-dirdiff--sorted-children dir))
                (if-let* ((item (gethash child emrs-dirdiff--items)))
