@@ -1976,6 +1976,8 @@ nothing is left in it."
       (setq emrs-dirdiff--incomplete nil)
       (remhash "d" emrs-dirdiff--done)
       (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A)"))
+      (puthash "d" 'open emrs-dirdiff--folds)
+      (emrs-dirdiff--redraw)
       (should (equal (emrs-dirdiff-test--delete-row "d/sub" ?a) "  d/sub (A; identical)"))
       (should-not (string-search "identical"
                                  (progn (emrs-dirdiff-test--goto "d")
