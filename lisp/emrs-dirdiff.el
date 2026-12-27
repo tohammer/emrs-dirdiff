@@ -1780,7 +1780,8 @@ That is an item, a directory or a cached identical file."
 ;; :seen too, what they delete as it was on disk when the question was
 ;; asked, and :unshown, what of it the comparison did not show (see
 ;; `emrs-dirdiff--seen' and the comment below it).  A `delete' of an
-;; identical entry has :identical t.
+;; identical entry has :identical t.  :hidden lists the paths of the
+;; entries the operation takes along although the filter hides them.
 
 (defun emrs-dirdiff--targets ()
   "Return (ENTRIES . REFUSED): what an action works on.
@@ -1819,6 +1820,62 @@ model does not know and for entries still being compared."
 (defun emrs-dirdiff--left-out-text (left-out)
   "Return LEFT-OUT, a list of (PATH . REASON), as \"PATH (REASON), …\"."
   (mapconcat (lambda (x) (format "%s (%s)" (car x) (cdr x))) left-out ", "))
+
+;;;;; Hidden entries
+
+(defun emrs-dirdiff--hidden-p (path status)
+  "Non-nil when a filter hides the entry PATH with STATUS."
+  (and (emrs-dirdiff--filter-active-p)
+       (let ((case-fold-search emrs-dirdiff--name-fold))
+         (not (emrs-dirdiff--match-p path status)))))
+
+(defun emrs-dirdiff--hidden-item (path item)
+  "Return a list of PATH when a filter hides its ITEM, else nil."
+  (and (emrs-dirdiff--hidden-p path (intern (plist-get item :status)))
+       (list path)))
+
+(defun emrs-dirdiff--hidden-below (dir side)
+  "Return the entries in DIR that exist on SIDE and that a filter hides.
+DIR is present on both sides.  Identical entries count too, also while
+`emrs-dirdiff-toggle-same' does not show them: the filter would hide them.
+A directory without entries is one itself."
+  (when (emrs-dirdiff--filter-active-p)
+    (let ((other (if (eq side 'a) "only-b" "only-a"))
+          (any nil)
+          (hidden nil))
+      (cl-labels
+          ((look (path item)
+             (unless (equal (plist-get item :status) other)
+               (setq any t
+                     hidden (nconc (emrs-dirdiff--hidden-item path item) hidden))))
+           (walk (dir)
+             (dolist (child (emrs-dirdiff--sorted-children dir))
+               (if-let* ((item (gethash child emrs-dirdiff--items)))
+                   (look child item)
+                 (walk child)))))
+        (walk dir)
+        (dolist (item (emrs-dirdiff--ask-module (list :same :dir dir :below t)))
+          (look (plist-get item :path) item)))
+      (if (or any (not (emrs-dirdiff--hidden-p dir 'same)))
+          hidden
+        (list dir)))))
+
+(defun emrs-dirdiff--hidden-total (ops)
+  "Return the note on the entries OPS take along unseen, or \"\".
+An entry that several operations take along counts once."
+  (let ((paths (make-hash-table :test 'equal)))
+    (dolist (op ops)
+      (dolist (path (plist-get op :hidden)) (puthash path t paths)))
+    (if (> (hash-table-count paths) 0)
+        (format ", %d hidden by the filter" (hash-table-count paths))
+      "")))
+
+(defun emrs-dirdiff--hidden-text (op)
+  "Return what the line of OP in a question says about hidden entries, or \"\"."
+  (let ((hidden (plist-get op :hidden)))
+    (cond ((null hidden) "")
+          ((equal hidden (list (plist-get op :path))) "; hidden by the filter")
+          (t (format "; %d in it hidden by the filter" (length hidden))))))
 
 ;;;;; Checks on disk
 
@@ -2499,7 +2556,8 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
     (cl-labels
         ((op (kind target path item)
            (push (append (list :op kind :path path :target target :item item
-                               :from from :to to)
+                               :from from :to to
+                               :hidden (emrs-dirdiff--hidden-item path item))
                          (and (eq kind 'replace)
                               (emrs-dirdiff--deleting path to item)))
                  ops))
@@ -2581,16 +2639,18 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
                                                (concat ", with "
                                                        (mapconcat #'identity unshown ", "))
                                              "")))))))
-    (format "Copy %s %s%s:\n%s%s\nProceed? "
+    (format "Copy %s %s%s%s:\n%s%s\nProceed? "
             (emrs-dirdiff--count-noun (length ops) "entry" "entries")
             label
+            (emrs-dirdiff--hidden-total ops)
             (if effects (concat ": " (mapconcat #'identity effects ", ")) "")
             (emrs-dirdiff--path-list
              (mapcar (lambda (op)
-                       (format "%s (%s%s)" (plist-get op :path)
+                       (format "%s (%s%s%s)" (plist-get op :path)
                                (pcase (plist-get op :op)
                                  ('new "new") ('overwrite "overwrite")
                                  ('relink "overwrite") ('replace "replace"))
+                               (emrs-dirdiff--hidden-text op)
                                (emrs-dirdiff--unshown-text op)))
                      ops))
             (if left-out
@@ -2665,7 +2725,10 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
             (setq sides (pcase choice (?a '(a)) (?b '(b)) (_ '(a b)))))
           (dolist (side sides)
             (push (append (list :op 'delete :path path :target path :item item :side side
-                                :identical (eq (plist-get entry :status) 'same))
+                                :identical (eq (plist-get entry :status) 'same)
+                                :hidden (if item
+                                            (emrs-dirdiff--hidden-item path item)
+                                          (emrs-dirdiff--hidden-below path side)))
                           (emrs-dirdiff--deleting path side item))
                   ops)))))
     (cons (nreverse ops) (nreverse left-out))))
@@ -2683,7 +2746,7 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
                                     (cl-remove-if-not (lambda (op) (plist-get op :identical))
                                                       ops)))))
         (changed (cl-count-if (lambda (op) (nth 2 (plist-get op :unshown))) ops)))
-    (format "Delete %s (%s)%s%s%s%s:\n%s%s\nProceed? "
+    (format "Delete %s (%s)%s%s%s%s%s:\n%s%s\nProceed? "
             (emrs-dirdiff--count-noun (length ops) "entry" "entries")
             (mapconcat #'identity
                        (delq nil (list (and (> in-a 0) (format "%d in A" in-a))
@@ -2699,11 +2762,13 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
             (if (> changed 0)
                 (format ", %d changed since the comparison" changed)
               "")
+            (emrs-dirdiff--hidden-total ops)
             (emrs-dirdiff--path-list
              (mapcar (lambda (op)
-                       (format "%s (%s%s%s)" (plist-get op :path)
+                       (format "%s (%s%s%s%s)" (plist-get op :path)
                                (upcase (symbol-name (plist-get op :side)))
                                (if (plist-get op :identical) "; identical" "")
+                               (emrs-dirdiff--hidden-text op)
                                (emrs-dirdiff--unshown-text op)))
                      ops))
             (if left-out

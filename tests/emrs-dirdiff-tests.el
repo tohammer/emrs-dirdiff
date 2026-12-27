@@ -1442,6 +1442,58 @@ BODY runs; everything is cleaned up."
         (should (equal emrs-dirdiff-test--messages
                        '("Nothing to copy A → B: s2 (identical)")))))))
 
+(ert-deftest emrs-dirdiff-test-question-names-what-the-filter-hides ()
+  "The question counts the entries an action takes along unseen."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (dolist (name '("dir/c.txt" "dir/c.dat"))
+          (emrs-dirdiff-test--put a name "1")
+          (emrs-dirdiff-test--put b name "22"))
+        (dolist (name '("dir/sub/s.txt" "dir/sub/s.dat"))
+          (dolist (dir (list a b)) (emrs-dirdiff-test--put dir name "same")))
+        (emrs-dirdiff-test--put a "dir/a.dat" "x")
+        (emrs-dirdiff-test--put b "dir/b.dat" "x")
+        (emrs-dirdiff-test--put a "one/x" "x")
+        (dolist (dir (list a b)) (make-directory (concat dir "/empty"))))
+    (with-current-buffer buffer
+      (cl-flet ((question (command path side)
+                  (when path (emrs-dirdiff-test--goto path))
+                  (emrs-dirdiff-test--answering nil side
+                    (funcall command)
+                    (car emrs-dirdiff-test--prompts))))
+        ;; Nothing is said without a filter, or when it hides nothing.
+        (should-not (string-search "filter" (question #'emrs-dirdiff-copy-a-to-b "dir" nil)))
+        (should-not (string-search "filter" (question #'emrs-dirdiff-delete "dir" ?c)))
+        (emrs-dirdiff-filter-name "dir")
+        (should-not (string-search "filter" (question #'emrs-dirdiff-copy-a-to-b "dir" nil)))
+        (should-not (string-search "filter" (question #'emrs-dirdiff-delete "dir" ?c)))
+        (emrs-dirdiff-filter-name "txt")
+        (should (equal (question #'emrs-dirdiff-copy-a-to-b "dir" nil)
+                       "Copy 3 entries A → B, 2 hidden by the filter: 2 files overwritten:\n  dir/a.dat (new; hidden by the filter)\n  dir/c.dat (overwrite; hidden by the filter)\n  dir/c.txt (overwrite)\nProceed? "))
+        ;; Only what is on the side: a.dat, c.dat and the identical s.dat.
+        (should (equal (question #'emrs-dirdiff-delete "dir" ?a)
+                       "Delete 1 entry (1 in A), 1 directory with everything in it, 3 hidden by the filter:\n  dir (A; 3 in it hidden by the filter)\nProceed? "))
+        ;; Each entry once: b.dat too.
+        (should (equal (question #'emrs-dirdiff-delete "dir" ?c)
+                       "Delete 2 entries (1 in A, 1 in B), 2 directories with everything in it, 4 hidden by the filter:\n  dir (A; 3 in it hidden by the filter)\n  dir (B; 3 in it hidden by the filter)\nProceed? "))
+        ;; Marks on hidden rows.
+        (dolist (path '("one" "dir/c.txt")) (puthash path t emrs-dirdiff--marks))
+        (should (equal (question #'emrs-dirdiff-delete nil ?a)
+                       "Delete 2 entries (2 in A), 1 directory with everything in it, 1 hidden by the filter:\n  dir/c.txt (A)\n  one (A; hidden by the filter)\nProceed? "))
+        (should (string-prefix-p "Copy 2 entries A → B, 1 hidden by the filter: 1 file overwritten:\n"
+                                 (question #'emrs-dirdiff-copy-a-to-b nil nil)))
+        ;; A directory without entries is hidden itself.
+        (clrhash emrs-dirdiff--marks)
+        (puthash "empty" t emrs-dirdiff--marks)
+        (should (string-search "\n  empty (A; identical; hidden by the filter)\n"
+                               (question #'emrs-dirdiff-delete nil ?a)))
+        ;; The status filter hides identical entries, whatever `s' says.
+        (clrhash emrs-dirdiff--marks)
+        (emrs-dirdiff-filter-name "")
+        (emrs-dirdiff-cycle-status-filter)
+        (should (string-search "dir (B; 3 in it hidden by the filter)"
+                               (question #'emrs-dirdiff-delete "dir" ?b)))))))
+
 (ert-deftest emrs-dirdiff-test-tilde-names ()
   "Entries named ~ map inside the roots; copy and delete never reach $HOME."
   (let* ((home (make-temp-file "emrs-dirdiff-home" t))

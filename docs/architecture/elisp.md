@@ -144,18 +144,22 @@ paths the model no longer knows.
 
 Actions (`>` `<` `D`) act only on what the comparison showed (ADR 0002).
 `emrs-dirdiff--targets` returns the marked entries, else the entry at
-point, leaving out entries below another target and refusing unknown
-paths and entries still `comparing`. The action is planned from the model
-as a list of operations on single entries: `emrs-dirdiff--plan-copy` turns
-a one-sided entry into `new`, a changed file into `overwrite`, a changed
-link into `relink`, a kind difference into `replace`, and a directory present on both sides into the operations
-for the differences listed below it, walking `--children`. Identical
-entries, target-only entries, `error` entries and special files are left
-out with a reason. `emrs-dirdiff--plan-delete` makes one `delete` per
-side, asking which side when an entry is on both, also for identical
-entries (`:identical`), which the question names. One question covers the
-action and names every kind of operation separately; `yes-or-no-p` when
-anything is overwritten, replaced or deleted.
+point, leaving out entries below another target and refusing unknown paths
+and entries still `comparing`. The action is planned from the model as a
+list of operations on single entries: `emrs-dirdiff--plan-copy` turns a
+one-sided entry into `new`, a changed file into `overwrite`, a changed link
+into `relink`, a kind difference into `replace`, and a directory present on
+both sides into the operations for the differences listed below it, walking
+`--children`. Identical entries, target-only entries, `error` entries and
+special files are left out with a reason. `emrs-dirdiff--plan-delete` makes
+one `delete` per side, asking which side when an entry is on both, also for
+identical entries (`:identical`), which the question names. Filters do not
+change the plan; `:hidden` of an operation lists the entries it takes along
+that do not pass `emrs-dirdiff--match-p`, for the question. For a directory
+on both sides `emrs-dirdiff--hidden-below` collects them from the model and
+`:same` with `:below t`. One question covers the action and names every
+kind of operation separately; `yes-or-no-p` when anything is overwritten,
+replaced or deleted.
 
 Paths are joined to the roots by concatenation (`emrs-dirdiff--file`),
 never `expand-file-name`, which turns a top-level `~` into the home

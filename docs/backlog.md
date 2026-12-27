@@ -87,12 +87,9 @@ directories with very many entries.
 ## Review of 2026-12-26: open points
 
 Origin: full review of emrs, quarry and emrs-dirdiff, 2026-12-26. Its other
-findings are fixed on the branch `fix/review-2026-12-26`; these wait for a
-decision or were found while fixing.
+findings are fixed on the branch `fix/review-2026-12-26`; these were found
+while fixing.
 
-- **To decide: actions on a directory ignore the active filter;** marks on
-  hidden rows act too. Recommended: only visible entries; else say "N
-  hidden by the filter" in the question.
 - **An unmounted disk that leaves an empty mount point** looks like an
   empty root to a full comparison, so everything is one-sided. Actions
   compare the root's inode and device with those of the last full
@@ -123,8 +120,8 @@ value for daily use. Pick when a need shows up.
   already arrives. Open: a filter value or a mark command, clock skew, equal
   times. Also name it in the question when the target is the newer one.
 - **Mark in bulk:** all that is shown under the filters, a region, a
-  section. Open: a directory mark must not include hidden entries (see the
-  filter item above).
+  section. Open: how to mark only what the filter shows, since an action on
+  a directory takes hidden entries along (the question counts them).
 - **Export the differences** as a list or a patch. Not the same as "Save and
   reopen a comparison". Open: text report or `diff -ru`, filtered or all.
 - **Detect renames and moves, and ediff two chosen one-sided files.** Today

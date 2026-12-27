@@ -299,6 +299,11 @@ An action works only on what the comparison showed (ADR 0002):
   identical" in the first line, "identical" after the entry. Entries still
   being compared, and marks on paths the model does not know, are refused
   with a message.
+- The filters do not limit an action. While one is active, the question
+  says how many of the entries that the action takes along it hides ("12
+  hidden by the filter"), and which operations they belong to. An entry is
+  a difference or an identical entry, on the side acted on; one that is
+  deleted on both sides counts once. Nothing is said when none is hidden.
 - Copying an entry present on both sides that is a directory copies the
   differences listed below it, entry by entry (changed files, entries
   only on the source side, kind clashes), never the directory as a whole.

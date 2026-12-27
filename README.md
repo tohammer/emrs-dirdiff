@@ -241,6 +241,12 @@ buffer. The menu shows their state. Keys not listed are those of
 the entry at point when nothing is marked, and only on what the
 comparison showed:
 
+- A filter (`/`, `f`) does not limit an action: a directory is copied or
+  deleted with the entries in it that the filter hides, and marks on hidden
+  rows count. The question then says how many of the entries are hidden:
+  `Copy 3 entries A → B, 2 hidden by the filter`, or for a directory to be
+  deleted `src (A; 12 in it hidden by the filter)`. Identical entries that
+  do not pass the filter count too, whether or not `s` shows them.
 - An entry below another marked entry is covered by it. Marks on paths
   the comparison does not know, and entries still being compared, are
   left out.
