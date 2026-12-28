@@ -402,7 +402,7 @@ build` so `Cargo.lock` follows), in `emrs-dirdiff-module-version` and in
 the `;; Version:` header of `lisp/emrs-dirdiff.el` (a test checks that they
 agree), merge, and push the tag `vX.Y.Z`; the release workflow builds,
 tests and publishes the module files. Then set the three to the next
-`-snapshot` version, for example `0.3.0-snapshot` (emrs ADR 0008): the
+`-snapshot` version, for example `0.4.0-snapshot` (emrs ADR 0008): the
 installer downloads only the release of the exact version and never for a
 `-snapshot` one.
 
