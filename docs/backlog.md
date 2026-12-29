@@ -102,7 +102,6 @@ while fixing.
   is not noticed before an action. Option: send the targets in the item.
 - **Overwriting loses `user.*` extended attributes** of the target, and its
   owner where the system does not allow keeping it (ADR 0005).
-- **`actions/checkout` in `ci.yml` is not pinned to a commit.**
 
 ## Extensions weighed on 2026-12-26
 
