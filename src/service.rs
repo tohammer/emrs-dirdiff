@@ -4,18 +4,23 @@
 //!
 //! Requests (spec, "The service"): `:compare` answers with a stream run by
 //! [`session::run`] on a thread of its own, so `handle` returns at once;
-//! `:same` answers from the instance's result store; `:cancel` stops the
+//! `:same` answers from the instance's result store; `:keep-attributes`
+//! gives a copy the attributes of the file it replaces; `:cancel` stops the
 //! running comparison. A new `:compare`, `:cancel` and stopping the
 //! instance stop the running comparison.
 
 use emrs::{Context, Error, Reply, Service};
 use serde::Deserialize;
+use serde::de::{Deserializer, Visitor};
+use std::ffi::OsString;
+use std::fmt;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::session::{self, Roots, Settings, Store};
-use crate::{compare, walk};
+use crate::{attrs, compare, walk};
 
 /// Start arguments: `(:a "/abs/dir/a" :b "/abs/dir/b")`.
 #[derive(Debug, Clone, Deserialize)]
@@ -45,6 +50,28 @@ fn default_true() -> bool {
     true
 }
 
+/// A file name, from a string of any bytes.
+#[derive(Debug)]
+pub struct FileName(pub PathBuf);
+
+impl<'de> Deserialize<'de> for FileName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Bytes;
+        impl Visitor<'_> for Bytes {
+            type Value = FileName;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a file name")
+            }
+
+            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<FileName, E> {
+                Ok(FileName(OsString::from_vec(bytes).into()))
+            }
+        }
+        deserializer.deserialize_byte_buf(Bytes)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub enum Request {
     /// `(:compare :path P :by content|size-time :ignore-files BOOL :whitespace BOOL :hidden BOOL)`.
@@ -68,6 +95,8 @@ pub enum Request {
     },
     /// `(:digest :side a|b :paths (P...))`.
     Digest { side: RootName, paths: Vec<String> },
+    /// `(:keep-attributes :from FILE :to FILE)`, absolute names, unibyte.
+    KeepAttributes { from: FileName, to: FileName },
     /// `(:cancel)`.
     Cancel,
 }
@@ -167,6 +196,11 @@ impl Service for DirdiffService {
                     reply.ok(digests);
                 });
             }
+            // On another thread, as a file system can be slow to answer.
+            Request::KeepAttributes { from, to } => ctx.spawn(move |_| match attrs::keep(&from.0, &to.0) {
+                Ok(()) => reply.ok(()),
+                Err(error) => reply.err(error),
+            }),
             Request::Cancel => {
                 self.stop_running();
                 reply.ok(());
@@ -987,5 +1021,21 @@ mod tests {
                 summary.files.unwrap()
             );
         }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn keep_attributes_takes_the_file_names_as_bytes() {
+        let t = Trees::new();
+        put(&t.a, "old", "old");
+        let new = t.b.join(OsStr::from_bytes(b"x\xff"));
+        if fs::write(&new, "new").is_err() || xattr::set(t.a.join("old"), "user.one", b"1").is_err() {
+            return;
+        }
+        let mut host = t.host();
+        let request = |from: PathBuf| Request::KeepAttributes { from: FileName(from), to: FileName(new.clone()) };
+        host.call::<()>(request(t.a.join("old"))).unwrap();
+        assert_eq!(xattr::get(&new, "user.one").unwrap(), Some(b"1".to_vec()));
+        let error = host.call::<()>(request(t.a.join("missing"))).unwrap_err().to_string();
+        assert!(error.contains("No such file"), "{error}");
     }
 }

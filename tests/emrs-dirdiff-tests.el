@@ -3554,5 +3554,197 @@ The old one still exists, so the new one has another identity."
         (let ((transient--original-buffer buffer))
           (should (equal (emrs-dirdiff-menu--ignore-files) "ignore files [off]")))))))
 
+;;;; A copy over a file keeps its `user.' attributes (ADR 0005)
+
+;; Python sets and reads them: Emacs cannot, and setfattr is often missing.
+
+(defun emrs-dirdiff-test--python (code &rest args)
+  "Run the Python CODE with ARGS; return (STATUS . OUTPUT)."
+  (with-temp-buffer
+    (let ((status (apply #'call-process "python3" nil t nil "-I" "-c" code args)))
+      (cons status (buffer-string)))))
+
+(defun emrs-dirdiff-test--need-attributes ()
+  "Skip unless `user.' attributes can be set and read here."
+  (unless (eq system-type 'gnu/linux)
+    (ert-skip "Attributes are kept on Linux only"))
+  (unless (executable-find "python3")
+    (ert-skip "No python3 to set extended attributes"))
+  (let ((file (make-temp-file "emrs-dirdiff-xattr")))
+    (unwind-protect
+        (pcase-let ((`(,status . ,output)
+                     (emrs-dirdiff-test--python
+                      "import os, sys; os.setxattr(sys.argv[1], 'user.probe', b'1')" file)))
+          (unless (eql status 0)
+            (ert-skip (format "No user.* attributes in %s: %s"
+                              temporary-file-directory output))))
+      (delete-file file))))
+
+(defun emrs-dirdiff-test--set-attribute (file name value)
+  "Set the extended attribute NAME of FILE to VALUE."
+  (should (equal (emrs-dirdiff-test--python
+                  "import os, sys; os.setxattr(sys.argv[1], sys.argv[2], sys.argv[3].encode())"
+                  file name value)
+                 '(0 . ""))))
+
+(defun emrs-dirdiff-test--attributes (file)
+  "Return the `user.' attributes of FILE as sorted lines \"NAME=VALUE\"."
+  (pcase-let ((`(,status . ,output)
+               (emrs-dirdiff-test--python "\
+import os, sys
+for n in sorted(os.listxattr(sys.argv[1])):
+    if n.startswith('user.'): print(n + '=' + os.getxattr(sys.argv[1], n).decode())"
+                                          file)))
+    (should (eql status 0))
+    (split-string output "\n" t)))
+
+(defun emrs-dirdiff-test--mtime (file)
+  "The modification time of FILE."
+  (file-attribute-modification-time (file-attributes file)))
+
+(defmacro emrs-dirdiff-test--with-pair (vars setup &rest body)
+  "As `emrs-dirdiff-test--with-trees', with a changed file \"f\" in VARS.
+SETUP runs once the file is there on both sides; BODY runs in the buffer
+with point on it and the question answered yes."
+  (declare (indent 2))
+  (pcase-let ((`(,_ ,a ,b ,buffer) vars))
+    `(progn
+       (emrs-dirdiff-test--need-attributes)
+       (emrs-dirdiff-test--with-trees ,vars
+           (progn (emrs-dirdiff-test--put ,a "f" "new\n")
+                  (emrs-dirdiff-test--put ,b "f" "old, longer\n")
+                  ,setup)
+         (with-current-buffer ,buffer
+           (emrs-dirdiff-test--goto "f")
+           (emrs-dirdiff-test--answering t nil
+             ,@body))))))
+
+(defun emrs-dirdiff-test--copied-reporting (b regexp)
+  "Copy A → B and check the report, whose reason matches REGEXP.
+B is the root of side B, where \"f\" must have the new contents."
+  (emrs-dirdiff-copy-a-to-b)
+  (should-not emrs-dirdiff-test--warnings)
+  (should (string-match-p
+           (concat "\\`Copy A → B: 1 of 1 done; extended attributes not kept, f (.*"
+                   regexp ".*)\\'")
+           (car emrs-dirdiff-test--messages)))
+  (should (equal (emrs-dirdiff-test--read (concat b "/f")) "new\n"))
+  (should (equal (emrs-dirdiff-test--names b) '("f"))))
+
+(ert-deftest emrs-dirdiff-test-copy-keeps-attributes ()
+  "An overwritten file keeps its `user.' attributes and gets none of the source's."
+  (emrs-dirdiff-test--with-pair (_root a b buffer)
+      (progn (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "of the target")
+             (emrs-dirdiff-test--set-attribute (concat b "/f") "user.both" "target")
+             (emrs-dirdiff-test--set-attribute (concat a "/f") "user.both" "source")
+             (emrs-dirdiff-test--set-attribute (concat a "/f") "user.source" "x")
+             (set-file-modes (concat a "/f") #o640))
+    (princ (format "user.* attributes tested in %s\n" temporary-file-directory))
+    (let ((time (emrs-dirdiff-test--mtime (concat a "/f"))))
+      (emrs-dirdiff-copy-a-to-b)
+      (should (equal (car emrs-dirdiff-test--messages) "Copy A → B: 1 of 1 done"))
+      (should (equal (emrs-dirdiff-test--attributes (concat b "/f"))
+                     '("user.both=target" "user.kept=of the target")))
+      (should (equal (emrs-dirdiff-test--read (concat b "/f")) "new\n"))
+      (should (= (file-modes (concat b "/f")) #o640))
+      (should (equal (emrs-dirdiff-test--mtime (concat b "/f")) time))
+      (should (equal (emrs-dirdiff-test--names b) '("f"))))))
+
+(ert-deftest emrs-dirdiff-test-copy-keeps-attributes-read-only-source ()
+  "The attributes are kept when the copy is read-only, and so is its mode."
+  (emrs-dirdiff-test--with-pair (_root a b buffer)
+      (progn (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "1")
+             (set-file-modes (concat a "/f") #o444))
+    (let ((time (emrs-dirdiff-test--mtime (concat a "/f"))))
+      (emrs-dirdiff-copy-a-to-b)
+      (should (equal (car emrs-dirdiff-test--messages) "Copy A → B: 1 of 1 done"))
+      (should (equal (emrs-dirdiff-test--attributes (concat b "/f")) '("user.kept=1")))
+      (should (= (file-modes (concat b "/f")) #o444))
+      (should (equal (emrs-dirdiff-test--mtime (concat b "/f")) time)))))
+
+(ert-deftest emrs-dirdiff-test-copy-without-attributes-is-quiet ()
+  "No message without attributes, and no module call for a new file."
+  (emrs-dirdiff-test--with-pair (_root a b buffer)
+      (emrs-dirdiff-test--put a "g" "g\n")
+    (puthash "f" t emrs-dirdiff--marks)
+    (puthash "g" t emrs-dirdiff--marks)
+    (let ((call (symbol-function 'emrs-call-sync))
+          (requests nil))
+      (cl-letf (((symbol-function 'emrs-call-sync)
+                 (lambda (instance request &rest args)
+                   (push (car request) requests)
+                   (apply call instance request args))))
+        (emrs-dirdiff-copy-a-to-b))
+      (should (equal requests '(:keep-attributes))))
+    (should (equal (car emrs-dirdiff-test--messages) "Copy A → B: 2 of 2 done"))))
+
+(ert-deftest emrs-dirdiff-test-copy-reports-unreadable-attributes ()
+  "Attributes of an unreadable target are reported; the copy goes through."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-pair (_root _a b buffer)
+      (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "1")
+    ;; After the comparison, which has to read it.
+    (set-file-modes (concat b "/f") #o200)
+    (emrs-dirdiff-test--copied-reporting b "user\\.kept: Permission denied")))
+
+(ert-deftest emrs-dirdiff-test-copy-reports-failing-module ()
+  "A module that does not answer, or is older, does not stop the copy."
+  (dolist (case (list (cons (lambda (_call _instance _request &rest _)
+                              (signal 'emrs-error
+                                      '(timeout "No reply within the timeout" nil)))
+                            "No reply within the timeout")
+                      ;; As a module that does not know the request answers.
+                      (cons (lambda (call instance request &rest args)
+                              (apply call instance (cons :no-such-request (cdr request)) args))
+                            "no.such.request\\|NoSuchRequest")))
+    (emrs-dirdiff-test--with-pair (_root _a b buffer)
+        (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "1")
+      (let ((call (symbol-function 'emrs-call-sync)))
+        (cl-letf (((symbol-function 'emrs-call-sync)
+                   (lambda (&rest args) (apply (car case) call args))))
+          (emrs-dirdiff-test--copied-reporting b (concat "\\(?:" (cdr case) "\\)")))))))
+
+(ert-deftest emrs-dirdiff-test-copy-restores-mode-after-failed-call ()
+  "A call that ends while the module has the copy writable leaves no such mode."
+  (emrs-dirdiff-test--with-pair (_root a b buffer)
+      (set-file-modes (concat a "/f") #o444)
+    (cl-letf (((symbol-function 'emrs-call-sync)
+               (lambda (_instance request &rest _)
+                 (set-file-modes (decode-coding-string (plist-get (cdr request) :to) 'utf-8)
+                                 #o600)
+                 (signal 'emrs-error '(timeout "No reply within the timeout" nil)))))
+      (emrs-dirdiff-test--copied-reporting b "No reply"))
+    (should (= (file-modes (concat b "/f")) #o444))))
+
+(ert-deftest emrs-dirdiff-test-copy-quit-while-keeping-attributes ()
+  "C-g while the attributes are set leaves the target, and no unfinished copy."
+  (emrs-dirdiff-test--with-pair (_root _a b buffer)
+      (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "1")
+    (let ((quitted nil))
+      (cl-letf (((symbol-function 'emrs-call-sync)
+                 (lambda (&rest _) (signal 'quit nil))))
+        (condition-case nil
+            (emrs-dirdiff-copy-a-to-b)
+          (quit (setq quitted t))))
+      (should quitted)
+      (should (member "Copy A → B interrupted: 0 of 1 done" emrs-dirdiff-test--messages)))
+    (should (equal (emrs-dirdiff-test--read (concat b "/f")) "old, longer\n"))
+    (should (equal (emrs-dirdiff-test--attributes (concat b "/f")) '("user.kept=1")))
+    (should (equal (emrs-dirdiff-test--names b) '("f")))))
+
+(ert-deftest emrs-dirdiff-test-keep-attributes-name-not-utf-8 ()
+  "The module gets the file names byte for byte."
+  (emrs-dirdiff-test--need-attributes)
+  (let ((bad (string-to-multibyte "\xe4\xf6")))
+    (emrs-dirdiff-test--with-trees (_root a b buffer)
+        (progn (emrs-dirdiff-test--put a (concat "old" bad) "x")
+               (emrs-dirdiff-test--put b (concat "new" bad) "x"))
+      (emrs-dirdiff-test--set-attribute (concat a "/old" bad) "user.kept" "1")
+      (with-current-buffer buffer
+        (should-not (emrs-dirdiff--keep-attributes (concat a "/old" bad)
+                                                   (concat b "/new" bad))))
+      (should (equal (emrs-dirdiff-test--attributes (concat b "/new" bad))
+                     '("user.kept=1"))))))
+
 (provide 'emrs-dirdiff-tests)
 ;;; emrs-dirdiff-tests.el ends here

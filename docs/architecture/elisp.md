@@ -209,7 +209,14 @@ only when all its operations were done.
 
 `emrs-dirdiff--op-copy` makes every copy under a name from
 `emrs-dirdiff--temporary-name` in the target's directory, checks the
-operation again and renames the copy into place (ADR 0005).
+operation again and renames the copy into place (ADR 0005). Before the
+check, for an `overwrite` on GNU/Linux, `emrs-dirdiff--keep-attributes`
+has the module give the copy the `user.*` attributes of the target
+(request `:keep-attributes`, names encoded as on disk). It waits for the
+answer, so `C-g` ends it like the copy. A failure does not stop the
+action: the reason goes into the operation's `:unkept`, which the report
+lists, and the mode of the copy is put back should the module still have
+it writable.
 `emrs-dirdiff--copy-directory` copies entry by entry: `copy-directory` stops
 at a special file and takes the modes of new files from the umask.
 `emrs-dirdiff--perform` binds `inhibit-quit`; only the copying and deletions

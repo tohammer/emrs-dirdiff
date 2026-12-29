@@ -43,9 +43,17 @@ inside; checking always would refuse what the trash can take.
   for the old and the new file at the same time. A write-protected file is
   still refused.
 - The new file is another inode: other hard links keep the old contents,
-  extended attributes of the old file are lost. Mode bits and time come
-  from the source, as before. Owner and group are those of the old file
-  where the system allows it.
+  extended attributes of the old file are lost, except as amended below.
+  Mode bits and time come from the source, as before. Owner and group are
+  those of the old file where the system allows it.
+- Amended 2026-12-29: on Linux, a file that overwrites a file gets the
+  `user.*` attributes of the old one, not those of the source. The module
+  sets them on the finished copy before the rename, so the new file never
+  appears without them; a read-only copy is made writable (mode 0600) for
+  that moment. Where they cannot be kept, the copy goes through and the
+  report names the entry and why. The price: an attribute that describes
+  the old contents, such as a stored checksum, is then outdated, as after
+  plain `cp`. Other extended attributes are still lost, and on macOS all.
 - A comparison running at the same time can see the temporary name.
 - The trash records the temporary directory as the place a replaced target
   came from, so "restore" in a file manager does not put it back at its

@@ -94,8 +94,9 @@ while fixing.
   empty mount point is compared as an empty root.
 - **After a stop, a directory in which nothing was received has no row;**
   only the header says that the result is incomplete.
-- **Overwriting loses `user.*` extended attributes** of the target, and its
-  owner where the system does not allow keeping it (ADR 0005).
+- **Overwriting loses the owner** of the target where the system does not
+  allow keeping it, and on macOS its `user.*` extended attributes
+  (ADR 0005).
 
 ## Extensions weighed on 2026-12-26
 

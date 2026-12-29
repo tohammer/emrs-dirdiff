@@ -13,7 +13,8 @@ a thread pool and streams the differences to an Elisp package, which
 shows them in one buffer as a tree or as sections (ADR 0001). Copy and
 delete act only on what the comparison showed (ADR 0002) and rescans run
 one at a time (ADR 0003); a copy is renamed into place when complete
-(ADR 0005). Timing against `diff -rq`:
+(ADR 0005) and, on Linux, keeps the `user.` attributes of an overwritten
+file. Timing against `diff -rq`:
 [`benchmark.md`](benchmark.md).
 
 ## Components
@@ -21,7 +22,8 @@ one at a time (ADR 0003); a copy is renamed into place when complete
 | Component | Responsibility | Depends on |
 |---|---|---|
 | `src/lib.rs` | Declares the module `emrs-dirdiff` with its one service | `emrs` |
-| `src/service.rs` | `DirdiffService` (`"dirdiff"`): start arguments, the instance's pool, the requests `:compare`, `:same` and `:cancel` | `emrs`, `serde`, `session` |
+| `src/service.rs` | `DirdiffService` (`"dirdiff"`): start arguments, the instance's pool, the requests `:compare`, `:same`, `:keep-attributes` and `:cancel` | `emrs`, `serde`, `session`, `attrs` |
+| `src/attrs.rs` | Gives a copy the `user.` extended attributes of the file it overwrites | `xattr`, `libc` |
 | `src/session.rs` | One comparison: tasks on the pool, per-directory completion, the stream, the store of identical entries, cancellation | `walk`, `compare`, `rayon`, `emrs` |
 | `src/walk.rs` | Lists one directory level of both sides, applies the ignore files, pairs entries by name | `ignore` |
 | `src/compare.rs` | Whether two files are the same; line counts | `similar` |

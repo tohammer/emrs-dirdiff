@@ -114,6 +114,7 @@ Requests:
 | `(:compare :path P :by :content\|:size-time :ignore-files BOOL :whitespace BOOL :hidden BOOL)` | A stream of entries (below) for the subtree at relative path `P` (`""` is the whole comparison). A new `:compare` cancels a running one of the same instance. The results of `P` replace those stored for `P` |
 | `(:same :dir P :below BOOL)` | The identical entries other than directories directly in directory `P`, as a list of entries with status `"same"` and both `:a` and `:b`, sorted by name; `nil` (the empty list) for an unknown directory. With `:below t` (default nil) also those of every directory below `P`. Directories present on both sides are known from their `done` items |
 | `(:digest :side :a\|:b :paths (P...))` | The digests, as in `:digest` below, of the directories `P` on that side as they are now, a list of strings; `nil` for one that cannot be found |
+| `(:keep-attributes :from FILE :to FILE)` | Sets the `user.*` extended attributes of `:from` on the regular file `:to`, which keeps its mode and time, and answers `nil`; also when there are none, when the file system has no extended attributes, and on systems other than Linux. Fails with the reason when they cannot be read or set. Both are absolute file names as unibyte strings, so any name can be given; a symbolic link is not followed |
 | `(:cancel)` | Answers `nil`. Stops a running comparison; its stream ends with status `failed` and the error `(:kind service :message "cancelled" :data nil)` (emrs gives the module no way to end a stream `cancelled`; a stream cancelled from Elisp with `emrs-cancel` ends `cancelled` as usual). A stream stopped by a newer `:compare` ends the same way |
 
 `:by` takes the keywords `:content` and `:size-time`; the three options
@@ -342,6 +343,13 @@ An action works only on what the comparison showed (ADR 0002):
 - Every copy is made under a temporary name beside the target and renamed
   into place when it is complete. An entry that fails, or is stopped with
   `C-g`, leaves its target as it was (ADR 0005).
+- On Linux, a file that overwrites a file gets the `user.*` extended
+  attributes of the old target before it is renamed into place; those of
+  the source are not copied. When they cannot be kept (the file system,
+  permissions, the old target unreadable, a module that fails, does not
+  answer within 30 s or is too old to know the request), the copy still
+  goes through and the report of the action ends in "extended attributes
+  not kept, PATH (reason)". Nothing is said when the module finds none.
 - Before each operation, the entry on disk is checked against the
   comparison: same kind on each side involved, and for files, links and
   kind differences the same size and modification time, for a link also

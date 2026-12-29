@@ -2434,6 +2434,39 @@ nil: nothing is left out."
       (copy-file src dst t t nil t)))
   nil)
 
+;; The `user.' attributes of an overwritten file go to the copy that
+;; replaces it; only the module can set them.
+
+(defun emrs-dirdiff--file-bytes (file)
+  "Return the absolute name FILE as the file system has it, unibyte."
+  (encode-coding-string (file-name-unquote file)
+                        (or file-name-coding-system default-file-name-coding-system 'utf-8)
+                        t))
+
+(defun emrs-dirdiff--keep-attributes (old new)
+  "Give the copy NEW the `user.' extended attributes of the file OLD.
+Only on GNU/Linux.  Return why they were not kept, or nil."
+  (when (eq system-type 'gnu/linux)
+    (let ((modes (file-modes new 'nofollow)))
+      (condition-case err
+          (progn
+            (emrs-dirdiff--ensure-instance)
+            (if (not emrs-dirdiff--instance)
+                emrs-dirdiff--instance-error
+              (emrs-call-sync emrs-dirdiff--instance
+                              (list :keep-attributes
+                                    :from (emrs-dirdiff--file-bytes old)
+                                    :to (emrs-dirdiff--file-bytes new))
+                              30)
+              nil))
+        (error
+         ;; The module may still have a read-only copy writable.
+         (unless (equal (file-modes new 'nofollow) modes)
+           (set-file-modes new modes 'nofollow))
+         (if (eq (car err) 'emrs-error)
+             (nth 2 err)
+           (error-message-string err)))))))
+
 (defun emrs-dirdiff--put-in-place (new dst)
   "Replace DST, of another kind, by the finished copy NEW beside it.
 DST goes to the trash when `delete-by-moving-to-trash' is set.  When NEW
@@ -2474,7 +2507,9 @@ cannot be put in place, or DST cannot go to the trash, DST stays."
   "Run OP, a copy: make the copy beside the target, then put it in place.
 Call it with `inhibit-quit' set.  A quit stops the copying but not the
 last step, so the target is either as it was or complete.  Return the
-special files left out, as `emrs-dirdiff--copy-new' does."
+special files left out, as `emrs-dirdiff--copy-new' does.  When OP
+overwrites a file whose attributes could not be kept, set its :unkept to
+why."
   (let* ((path (plist-get op :path))
          (src (emrs-dirdiff--file path (plist-get op :from)))
          (dst (emrs-dirdiff--file path (plist-get op :to)))
@@ -2484,7 +2519,10 @@ special files left out, as `emrs-dirdiff--copy-new' does."
         (progn
           (let ((inhibit-quit nil))
             (pcase (plist-get op :op)
-              ('overwrite (emrs-dirdiff--copy-over src dst new))
+              ('overwrite
+               (emrs-dirdiff--copy-over src dst new)
+               (when-let* ((why (emrs-dirdiff--keep-attributes dst new)))
+                 (plist-put op :unkept why)))
               ('replace
                ;; Find out before the copy, which can take long.
                (when (and (emrs-dirdiff--directory-p dst)
@@ -2545,6 +2583,7 @@ target is cleared when all its operations were done."
         (touched nil)
         (skipped nil)
         (left-out nil)
+        (unkept nil)
         (failure nil)
         (finished nil))
     (dolist (op ops)
@@ -2568,6 +2607,8 @@ target is cleared when all its operations were done."
                           (push (cons (concat (plist-get op :path) "/" name)
                                       "a special file")
                                 left-out))
+                        (when-let* ((why (plist-get op :unkept)))
+                          (push (cons (plist-get op :path) why) unkept))
                         (cl-incf done)
                         (cl-incf (cdr (gethash target counts))))
                     (error
@@ -2580,6 +2621,10 @@ target is cleared when all its operations were done."
               (if left-out
                   (format "; left out, %s"
                           (emrs-dirdiff--left-out-text (nreverse left-out)))
+                "")
+              (if unkept
+                  (format "; extended attributes not kept, %s"
+                          (emrs-dirdiff--left-out-text (nreverse unkept)))
                 "")
               (if skipped
                   (format "; skipped, %s; press g to compare again"

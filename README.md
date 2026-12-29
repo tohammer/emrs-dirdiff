@@ -258,6 +258,12 @@ comparison showed:
   place when it is complete. If it fails or is stopped, the target stays as
   it was. Other hard links to an overwritten file keep their contents. A
   write-protected file is not overwritten.
+- On Linux an overwritten file keeps its own `user.*` extended attributes;
+  those of the source are not copied. So one that describes the old
+  contents, such as a stored checksum, is then outdated, as after `cp`.
+  When they cannot be kept, the file is copied all the same, and the
+  message says for which entries and why. On macOS the attributes of an
+  overwritten file are lost.
 - Copying a directory present on both sides copies the differences listed
   below it, one entry at a time: changed files, entries only on the source
   side, kind differences. Nothing else in it is touched: ignored, hidden
