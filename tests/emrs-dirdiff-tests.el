@@ -3157,6 +3157,182 @@ the header claim a complete result; only `g' does."
 (defconst emrs-dirdiff-test--file (or load-file-name buffer-file-name)
   "The file of these tests, from which the repository root is found.")
 
+;;;; A root that is another directory than at the opening
+
+(defun emrs-dirdiff-test--whole-header (buffer)
+  "All header lines of BUFFER."
+  (with-current-buffer buffer
+    (emrs-dirdiff--redraw)
+    (save-excursion
+      (goto-char (point-min))
+      (search-forward "\n\n")
+      (buffer-substring-no-properties (point-min) (match-beginning 0)))))
+
+(defun emrs-dirdiff-test--replace (root dir)
+  "Put an empty directory in the place of DIR, which is moved aside in ROOT.
+The old one still exists, so the new one has another identity."
+  (rename-file dir (concat root "/aside"))
+  (make-directory dir))
+
+(defun emrs-dirdiff-test--put-back (root dir)
+  "Undo `emrs-dirdiff-test--replace' of DIR."
+  (delete-directory dir t)
+  (rename-file (concat root "/aside") dir))
+
+(defun emrs-dirdiff-test--compare-again (buffer &optional command)
+  "Run COMMAND (default g) in BUFFER and wait until it is done."
+  (with-current-buffer buffer
+    (funcall (or command #'emrs-dirdiff-rescan)))
+  (should (eq (emrs-dirdiff-test--wait-done buffer) 'done)))
+
+(defconst emrs-dirdiff-test--other-b
+  (concat "B is another directory than when this comparison was opened"
+          " (disk unmounted?)"))
+
+(ert-deftest emrs-dirdiff-test-other-root-header ()
+  "The header warns while the last full comparison found another root."
+  (emrs-dirdiff-test--with-fixture (root _a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should (string-search (concat "\n" emrs-dirdiff-test--other-b)
+                           (emrs-dirdiff-test--whole-header buffer)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward emrs-dirdiff-test--other-b)
+      (should (eq (get-text-property (match-beginning 0) 'face) 'warning)))
+    ;; An option toggle compares again and keeps what was remembered.
+    (emrs-dirdiff-test--compare-again buffer #'emrs-dirdiff-toggle-whitespace)
+    (should (string-search emrs-dirdiff-test--other-b
+                           (emrs-dirdiff-test--whole-header buffer)))
+    (emrs-dirdiff-test--put-back root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should-not (string-search "another directory"
+                               (emrs-dirdiff-test--whole-header buffer)))))
+
+(ert-deftest emrs-dirdiff-test-other-root-both ()
+  "One warning names both roots when both are other directories."
+  (emrs-dirdiff-test--with-fixture (root a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (rename-file a (concat root "/aside-a"))
+    (make-directory a)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should (string-search
+             (concat "A and B are other directories than when this comparison"
+                     " was opened (disk unmounted?)")
+             (emrs-dirdiff-test--whole-header buffer)))))
+
+(ert-deftest emrs-dirdiff-test-other-root-questions ()
+  "Every copy and delete question starts with the warning; both still run."
+  (emrs-dirdiff-test--with-fixture (root a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (with-current-buffer buffer
+      (let ((warned (concat "Warning: " emrs-dirdiff-test--other-b "\n")))
+        ;; More marked entries than the question lists.
+        (dotimes (i 12)
+          (emrs-dirdiff-test--put a (format "many%02d" i) "x"))
+        (emrs-dirdiff-test--compare-again buffer)
+        (dotimes (i 12)
+          (puthash (format "many%02d" i) t emrs-dirdiff--marks))
+        (dolist (command (list #'emrs-dirdiff-copy-a-to-b #'emrs-dirdiff-delete))
+          (emrs-dirdiff-test--answering nil ?a
+            (funcall command)
+            (should (string-prefix-p warned (car emrs-dirdiff-test--prompts)))))
+        (clrhash emrs-dirdiff--marks)
+        (emrs-dirdiff-test--goto "only-a.txt")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-copy-a-to-b)
+          (should (string-prefix-p warned (car emrs-dirdiff-test--prompts))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (file-exists-p (concat b "/only-a.txt")))
+        (emrs-dirdiff-test--goto "changed.txt")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-delete)
+          (should (string-prefix-p warned (car emrs-dirdiff-test--prompts))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should-not (file-exists-p (concat a "/changed.txt")))))))
+
+(ert-deftest emrs-dirdiff-test-other-root-swap ()
+  "After x the warning names the side the other directory is on now."
+  (emrs-dirdiff-test--with-fixture (root _a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (emrs-dirdiff-test--compare-again buffer #'emrs-dirdiff-swap)
+    (let ((header (emrs-dirdiff-test--whole-header buffer)))
+      (should (string-search "\nA is another directory than when" header))
+      (should-not (string-search "B is another" header)))
+    (emrs-dirdiff-test--put-back root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should-not (string-search "another directory"
+                               (emrs-dirdiff-test--whole-header buffer)))))
+
+(ert-deftest emrs-dirdiff-test-other-root-reopened ()
+  "Opening the pair again remembers the roots anew."
+  (emrs-dirdiff-test--with-fixture (root a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should (string-search "another directory"
+                           (emrs-dirdiff-test--whole-header buffer)))
+    (should (eq (emrs-dirdiff--open a b) buffer))
+    (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+    (should-not (string-search "another directory"
+                               (emrs-dirdiff-test--whole-header buffer)))
+    ;; The new directory is the remembered one now.
+    (emrs-dirdiff-test--put-back root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should (string-search emrs-dirdiff-test--other-b
+                           (emrs-dirdiff-test--whole-header buffer)))))
+
+(ert-deftest emrs-dirdiff-test-other-root-ordinary ()
+  "No warning for the same roots, a swap or a root that is missing."
+  (emrs-dirdiff-test--with-fixture (root _a b buffer)
+    (let ((quiet (lambda ()
+                   (should-not (string-search
+                                "another directory"
+                                (emrs-dirdiff-test--whole-header buffer)))
+                   (with-current-buffer buffer
+                     (emrs-dirdiff-test--goto "changed.txt")
+                     (emrs-dirdiff-test--answering nil ?a
+                       (emrs-dirdiff-delete)
+                       (should (string-prefix-p
+                                "Delete " (car emrs-dirdiff-test--prompts))))))))
+      (emrs-dirdiff-test--compare-again buffer)
+      (funcall quiet)
+      (emrs-dirdiff-test--compare-again buffer #'emrs-dirdiff-swap)
+      (funcall quiet)
+      (rename-file b (concat root "/aside"))
+      (with-current-buffer buffer
+        (emrs-dirdiff-rescan))
+      (emrs-dirdiff-test--wait-done buffer)
+      (should-not (string-search "another directory"
+                                 (emrs-dirdiff-test--whole-header buffer)))
+      (rename-file (concat root "/aside") b)
+      (emrs-dirdiff-test--compare-again buffer)
+      (funcall quiet))))
+
+(ert-deftest emrs-dirdiff-test-other-root-none-at-open ()
+  "A root without an identity at the opening gets the first one found."
+  (let* ((root (make-temp-file "emrs-dirdiff-fx" t))
+         (dirs (emrs-dirdiff-test--fixture root))
+         (buffer nil))
+    (unwind-protect
+        (progn
+          ;; As if B could not be read just then.
+          (cl-letf* ((real (symbol-function 'emrs-dirdiff--root-id))
+                     ((symbol-function 'emrs-dirdiff--root-id)
+                      (lambda (side) (and (eq side 'a) (funcall real side)))))
+            (setq buffer (emrs-dirdiff--open (car dirs) (cdr dirs))))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (emrs-dirdiff-test--compare-again buffer)
+          (should-not (string-search "another directory"
+                                     (emrs-dirdiff-test--whole-header buffer)))
+          (emrs-dirdiff-test--replace root (cdr dirs))
+          (emrs-dirdiff-test--compare-again buffer)
+          (should (string-search emrs-dirdiff-test--other-b
+                                 (emrs-dirdiff-test--whole-header buffer))))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-directory root t))))
+
 (defun emrs-dirdiff-test--root ()
   "Return the repository root, the directory above tests/ holding Cargo.toml."
   (file-name-as-directory

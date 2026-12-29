@@ -115,6 +115,14 @@ not moved. The timer-driven redraws skip a buffer no window shows and set
 `--dirty`; `emrs-dirdiff--on-shown`, in `window-buffer-change-functions`,
 redraws it when a window shows it again.
 
+Root warning: a comparison of everything records the file identifier of
+each root in `--root-ids`, and in `--opened-ids` for a side that has none
+there. `emrs-dirdiff--root-warning` names the sides where both are known
+and differ; the header shows it on a line of its own and
+`emrs-dirdiff--warned` puts it before the question of a copy or delete.
+`emrs-dirdiff--open` empties `--opened-ids` when it reuses a buffer, and
+`swap` exchanges its sides.
+
 Header errors: an instance error, a failed comparison, or an `error` item
 for the root replace the counts with the message and the key to restart.
 

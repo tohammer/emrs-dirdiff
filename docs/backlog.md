@@ -90,12 +90,8 @@ Origin: full review of emrs, quarry and emrs-dirdiff, 2026-12-26. Its other
 findings are fixed on the branch `fix/review-2026-12-26`; these were found
 while fixing.
 
-- **An unmounted disk that leaves an empty mount point** looks like an
-  empty root to a full comparison, so everything is one-sided. Actions
-  compare the root's inode and device with those of the last full
-  comparison, so only a full comparison after the unmount is affected.
-  Option: remember the root when the session starts and say in the header
-  that it is another directory now.
+- **A disk already unmounted when the pair is opened** is not noticed: its
+  empty mount point is compared as an empty root.
 - **After a stop, a directory in which nothing was received has no row;**
   only the header says that the result is incomplete.
 - **A link retargeted within the same second to a target of equal length**

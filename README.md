@@ -310,11 +310,23 @@ second). What is deleted must also be as it was when the question was
 asked, with everything in it. Every directory between the root and the
 entry must be a real directory, not a symbolic link, so an operation
 never reaches outside the roots. The roots must still be the directories
-that were compared, not what is left after a disk was unmounted. Before
-an entry present on one side is deleted, the other side must be there
-without it. An entry that fails is skipped and reported with the reason;
-`g` brings the view up to date. Relative paths are appended to the roots
-as they are, so an entry named `~` is not the home directory.
+of the last comparison of everything. Before an entry present on one side
+is deleted, the other side must be there without it. An entry that fails is
+skipped and reported with the reason; `g` brings the view up to date.
+Relative paths are appended to the roots as they are, so an entry named `~`
+is not the home directory.
+
+An unmounted disk can leave an empty directory in the place of a root, so
+that everything looks one-sided. The buffer remembers which directory each
+root was when the pair was opened. While the last comparison of everything
+(`g`, an option that compares again, `x`) found another one, the header
+and every question of copy and delete say so, for example `B is another
+directory than when this comparison was opened (disk unmounted?)`; the
+action stays allowed. The warning goes when a later comparison finds the
+first directory again. A disk that is mounted again can get another device
+number and then warns too. Opening the pair again with `emrs-dirdiff`
+clears the warning and remembers the directories anew. A disk that was
+already unmounted when the pair was opened is not noticed.
 
 - Copy and delete run in Emacs and block it until they finish, which
   takes a while for large directories.

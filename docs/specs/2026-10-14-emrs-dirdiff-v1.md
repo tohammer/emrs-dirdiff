@@ -226,6 +226,18 @@ apply, and the time taken. While any path has not been compared to the end
 says "Incomplete" instead of claiming a complete result, also after a later
 rescan of another path has finished.
 
+The identity (inode and device) of each root is remembered when the pair
+is opened; a root without one then gets the first found. While the last
+full comparison found a root with another identity, the header has a line
+in the warning face: "B is another directory than when this comparison was
+opened (disk unmounted?)", or "A and B are other directories than …". A
+root that is missing or cannot be examined gives no such line. Opening the
+same pair again with the open command remembers the identities anew; `g`
+and the option toggles do not; `x` swaps them with the roots. The question
+of every copy and delete starts with the same warning, and the action
+stays allowed. A disk already unmounted when the pair is opened is not
+noticed; one mounted again can get another device number and then warns.
+
 The result model is a hash table from relative path to entry, filled from
 the stream batches. A directory's status is computed from its descendants:
 changed if any descendant differs, `comparing…` until its `done` item

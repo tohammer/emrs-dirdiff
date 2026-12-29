@@ -142,6 +142,10 @@ ON-EXIT, if given, is called as (ON-EXIT INSTANCE STATUS ERR) then."
   "Alist: side -> file identifier of its root when everything was last compared.
 An unmounted disk leaves another directory in the place of its root.")
 
+(defvar-local emrs-dirdiff--opened-ids nil
+  "Alist: side -> file identifier of its root when the pair was opened.
+A side without one gets the first found.  Opening the pair again starts anew.")
+
 (defvar-local emrs-dirdiff--by 'content
   "Comparison method of this buffer: `content' or `size-time'.")
 
@@ -1111,12 +1115,32 @@ Applies the filters.  The rows of `same' exist only when it is unfolded."
               " · "))
      'face 'bold)))
 
+(defun emrs-dirdiff--root-warning ()
+  "Return the warning about roots other than those opened, or nil.
+It is about the last comparison of everything.  A root without an identity
+then, a missing one for instance, is not one of them."
+  (when-let* ((sides (cl-remove-if-not
+                      (lambda (side)
+                        (let ((opened (alist-get side emrs-dirdiff--opened-ids))
+                              (compared (alist-get side emrs-dirdiff--root-ids)))
+                          (and opened compared (not (equal opened compared)))))
+                      '(a b))))
+    (propertize
+     (format "%s than when this comparison was opened (disk unmounted?)"
+             (if (cdr sides)
+                 "A and B are other directories"
+               (format "%s is another directory" (upcase (symbol-name (car sides))))))
+     'face 'warning)))
+
 (defun emrs-dirdiff--insert-header ()
-  "Insert the header: both roots, then progress and counts."
+  "Insert the header: both roots, progress and counts, any root warning."
   (let ((start (point)))
     (insert (propertize "A" 'face 'bold) " " (emrs-dirdiff--root-label emrs-dirdiff--a)
             "    " (propertize "B" 'face 'bold) " " (emrs-dirdiff--root-label emrs-dirdiff--b)
-            "\n" (emrs-dirdiff--status-line) (emrs-dirdiff--filter-text) "\n\n")
+            "\n" (emrs-dirdiff--status-line) (emrs-dirdiff--filter-text) "\n")
+    (when-let* ((warning (emrs-dirdiff--root-warning)))
+      (insert warning "\n"))
+    (insert "\n")
     (put-text-property start (point) 'emrs-dirdiff-path "")))
 
 (defun emrs-dirdiff--mode-line ()
@@ -1391,7 +1415,10 @@ starts the instance first if it is not running."
             emrs-dirdiff--ended nil
             emrs-dirdiff--root-ids (mapcar (lambda (side)
                                              (cons side (emrs-dirdiff--root-id side)))
-                                           '(a b))))
+                                           '(a b)))
+      (dolist (cell emrs-dirdiff--root-ids)
+        (unless (alist-get (car cell) emrs-dirdiff--opened-ids)
+          (setf (alist-get (car cell) emrs-dirdiff--opened-ids) (cdr cell)))))
     (when emrs-dirdiff--instance
       (condition-case err
           (let (call)
@@ -2646,6 +2673,13 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
     ('("link") '("symbolic link" "symbolic links"))
     (_ '("entry" "entries"))))
 
+(defun emrs-dirdiff--warned (prompt)
+  "Return PROMPT, with the root warning as a first line when there is one.
+First, since the list of entries is shortened."
+  (if-let* ((warning (emrs-dirdiff--root-warning)))
+      (concat (propertize "Warning: " 'face 'warning) warning "\n" prompt)
+    prompt))
+
 (defun emrs-dirdiff--copy-prompt (label ops left-out)
   "Return the question for copying OPS in direction LABEL; LEFT-OUT as text."
   (let* ((overwritten (cl-count-if (lambda (op) (memq (plist-get op :op) '(overwrite relink)))
@@ -2696,7 +2730,7 @@ LEFT-OUT lists (PATH . REASON) for the entries that are not copied."
       (when (emrs-dirdiff--confirm
              (if (cl-some (lambda (op) (memq (plist-get op :op) '(overwrite relink replace))) ops)
                  'yes 'y)
-             (emrs-dirdiff--copy-prompt label ops left-out))
+             (emrs-dirdiff--warned (emrs-dirdiff--copy-prompt label ops left-out)))
         (emrs-dirdiff--perform (concat "Copy " label) ops)))))
 
 (defun emrs-dirdiff-copy-a-to-b ()
@@ -2847,7 +2881,8 @@ Each entry is checked on disk against the comparison first.
         (if (null ops)
             (message "Nothing to delete%s"
                      (if left-out (concat ": " (emrs-dirdiff--left-out-text left-out)) ""))
-          (when (yes-or-no-p (emrs-dirdiff--delete-prompt ops left-out))
+          (when (yes-or-no-p (emrs-dirdiff--warned
+                              (emrs-dirdiff--delete-prompt ops left-out)))
             (emrs-dirdiff--perform "Delete" ops)))))))
 
 ;;;; Settings
@@ -2890,6 +2925,10 @@ The buffer is renamed; folds and the view stay, marks are cleared."
     (setq emrs-dirdiff--instance nil)
     (emrs-dirdiff--stop instance))
   (cl-rotatef emrs-dirdiff--a emrs-dirdiff--b)
+  ;; The identities stay with their directories.
+  (setq emrs-dirdiff--opened-ids
+        (mapcar (lambda (cell) (cons (if (eq (car cell) 'a) 'b 'a) (cdr cell)))
+                emrs-dirdiff--opened-ids))
   (setq default-directory emrs-dirdiff--a)
   (rename-buffer (emrs-dirdiff--buffer-name emrs-dirdiff--a emrs-dirdiff--b) t)
   (emrs-dirdiff--compare ""))
@@ -3011,6 +3050,8 @@ buffer is not displayed."
                               (buffer-list))))
       (if buffer
           (with-current-buffer buffer
+            ;; Opened anew: whatever is there now is what is compared.
+            (setq emrs-dirdiff--opened-ids nil)
             (emrs-dirdiff--compare ""))
         (setq buffer (generate-new-buffer (emrs-dirdiff--buffer-name a b)))
         (with-current-buffer buffer
