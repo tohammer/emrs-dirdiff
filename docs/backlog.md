@@ -90,19 +90,13 @@ Origin: full review of emrs, quarry and emrs-dirdiff, 2026-12-26. Its other
 findings are fixed on the branch `fix/review-2026-12-26`; these were found
 while fixing.
 
-- **An unmounted disk that leaves an empty mount point** looks like an
-  empty root to a full comparison, so everything is one-sided. Actions
-  compare the root's inode and device with those of the last full
-  comparison, so only a full comparison after the unmount is affected.
-  Option: remember the root when the session starts and say in the header
-  that it is another directory now.
-- **After a stop, a directory that was not reached counts as "same"** in
-  its row; only the header says that the result is incomplete.
-- **A link retargeted within the same second to a target of equal length**
-  is not noticed before an action. Option: send the targets in the item.
-- **Overwriting loses `user.*` extended attributes** of the target, and its
-  owner where the system does not allow keeping it (ADR 0005).
-- **`actions/checkout` in `ci.yml` is not pinned to a commit.**
+- **A disk already unmounted when the pair is opened** is not noticed: its
+  empty mount point is compared as an empty root.
+- **After a stop, a directory in which nothing was received has no row;**
+  only the header says that the result is incomplete.
+- **Overwriting loses the owner** of the target where the system does not
+  allow keeping it, and on macOS its `user.*` extended attributes
+  (ADR 0005).
 
 ## Extensions weighed on 2026-12-26
 

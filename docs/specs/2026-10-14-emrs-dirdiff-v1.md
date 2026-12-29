@@ -114,6 +114,7 @@ Requests:
 | `(:compare :path P :by :content\|:size-time :ignore-files BOOL :whitespace BOOL :hidden BOOL)` | A stream of entries (below) for the subtree at relative path `P` (`""` is the whole comparison). A new `:compare` cancels a running one of the same instance. The results of `P` replace those stored for `P` |
 | `(:same :dir P :below BOOL)` | The identical entries other than directories directly in directory `P`, as a list of entries with status `"same"` and both `:a` and `:b`, sorted by name; `nil` (the empty list) for an unknown directory. With `:below t` (default nil) also those of every directory below `P`. Directories present on both sides are known from their `done` items |
 | `(:digest :side :a\|:b :paths (P...))` | The digests, as in `:digest` below, of the directories `P` on that side as they are now, a list of strings; `nil` for one that cannot be found |
+| `(:keep-attributes :from FILE :to FILE)` | Sets the `user.*` extended attributes of `:from` on the regular file `:to`, which keeps its mode and time, and answers `nil`; also when there are none, when the file system has no extended attributes, and on systems other than Linux. Fails with the reason when they cannot be read or set. Both are absolute file names as unibyte strings, so any name can be given; a symbolic link is not followed |
 | `(:cancel)` | Answers `nil`. Stops a running comparison; its stream ends with status `failed` and the error `(:kind service :message "cancelled" :data nil)` (emrs gives the module no way to end a stream `cancelled`; a stream cancelled from Elisp with `emrs-cancel` ends `cancelled` as usual). A stream stopped by a newer `:compare` ends the same way |
 
 `:by` takes the keywords `:content` and `:size-time`; the three options
@@ -127,7 +128,7 @@ Stream items are plists. Keys whose value would be `nil` are left out, so
  :kind "file"                 ; a string: "file", "dir", "link", "other"
  :status "changed"            ; a string: "changed", "only-a", "only-b", "kind", "error", "done"
  :a (:size 4100 :mtime 1760400000.0)   ; left out when absent
- :b (:size 4300 :mtime 1760403600.0)
+ :b (:size 4300 :mtime 1760403600.0)   ; a symbolic link has :target "…" too, also in `:same` answers
  :lines (12 4)                ; a list (ADDED REMOVED), for changed text files; left out otherwise
  :files 5                     ; for a directory present on one side: every entry below it that is not a directory, also ignored and hidden ones and those in .git
  :skipped 3                   ; for the same: those of :files that a comparison skips (ignored, hidden with :hidden nil, in .git); left out when 0
@@ -136,6 +137,9 @@ Stream items are plists. Keys whose value would be `nil` are left out, so
  :same 37                     ; for done: identical files below this directory
  :message "Permission denied") ; for error
 ```
+
+`:target` is the target of a symbolic link as it stands in the link, with
+U+FFFD for what is not UTF-8; other kinds have none.
 
 `:kind` and `:status` are strings because emrs encodes a Rust enum value
 as a one-element list such as `(:changed)`. For status `"kind"`, `:kind`
@@ -226,15 +230,33 @@ apply, and the time taken. While any path has not been compared to the end
 says "Incomplete" instead of claiming a complete result, also after a later
 rescan of another path has finished.
 
+The identity (inode and device) of each root is remembered when the pair
+is opened; a root without one then gets the first found. While the last
+full comparison found a root with another identity, the header has a line
+in the warning face: "B is another directory than when this comparison was
+opened (disk unmounted?)", or "A and B are other directories than …". A
+root that is missing or cannot be examined gives no such line. Opening the
+same pair again with the open command remembers the identities anew; `g`
+and the option toggles do not; `x` swaps them with the roots. The question
+of every copy and delete starts with the same warning, and the action
+stays allowed. A disk already unmounted when the pair is opened is not
+noticed; one mounted again can get another device number and then warns.
+
 The result model is a hash table from relative path to entry, filled from
 the stream batches. A directory's status is computed from its descendants:
 changed if any descendant differs, `comparing…` until its `done` item
-arrives. The buffer is redrawn at most every 0.2 s while items arrive, and
-point stays on the same path.
+arrives. A directory that no comparison finished (stopped or failed) is
+`incomplete` when nothing below it differs: its row says "incomplete",
+and unlike an identical entry it is shown while identical entries are
+hidden; a name filter keeps it when its path matches, a status filter
+hides it. With differences below it stays changed, and its counts end in
+"so far". A directory without anything received has no row; only the
+header tells of it. The buffer is redrawn at most every 0.2 s while items
+arrive, and point stays on the same path.
 
 Tree view (default, variant A): one line per entry, a status letter in the
 first column (`M` changed, `A` only in A, `B` only in B, `T` kind differs,
-`!` error, `·` comparing), the name indented by depth, and on the right the
+`!` error, `·` comparing, `?` incomplete), the name indented by depth, and on the right the
 sizes (`4.1k → 4.3k`) and line counts (`+12 −4`). Directories are folded
 with `TAB`; on open, directories with differences are expanded to the
 first three levels. Identical entries are hidden; `s` shows them, fetched
@@ -246,10 +268,10 @@ relative paths. A directory present on one side appears as one line. The
 view setting is kept per buffer; `emrs-dirdiff-default-view` sets the
 initial one.
 
-Faces: `emrs-dirdiff-changed`, `-only-a`, `-only-b`, `-error`, `-dim`
-and `-mark` (the `*` of a marked entry), inheriting from `diff-changed`,
-`diff-removed`, `diff-added`, `error`, `shadow` and, for the mark, `bold`
-and `warning`, so themes that style diff-mode style this too.
+Faces: `emrs-dirdiff-changed`, `-only-a`, `-only-b`, `-error`, `-dim`,
+`-incomplete` and `-mark` (the `*` of a marked entry), inheriting from
+`diff-changed`, `diff-removed`, `diff-added`, `error`, `shadow`,
+`warning` and, for the mark, `bold` and `warning`, so themes that style diff-mode style this too.
 
 ### Keys
 
@@ -300,6 +322,9 @@ An action works only on what the comparison showed (ADR 0002):
   only when it has been compared to the end. Entries still being
   compared, and marks on paths the model does not know, are refused with
   a message.
+- `D` deletes a directory that was not compared to the end, and the
+  question says so: "N directories not fully compared" in the first line,
+  "not fully compared" after the entry.
 - The filters do not limit an action. While one is active, the question
   says how many of the entries that the action takes along it hides ("12
   hidden by the filter"), and which operations they belong to. An entry is
@@ -318,16 +343,30 @@ An action works only on what the comparison showed (ADR 0002):
 - Every copy is made under a temporary name beside the target and renamed
   into place when it is complete. An entry that fails, or is stopped with
   `C-g`, leaves its target as it was (ADR 0005).
+- On Linux, a file that overwrites a file gets the `user.*` extended
+  attributes of the old target before it is renamed into place; those of
+  the source are not copied. When they cannot be kept (the file system,
+  permissions, the old target unreadable, a module that fails, does not
+  answer within 30 s or is too old to know the request), the copy still
+  goes through and the report of the action says "extended attributes
+  not kept, PATH (reason)", or for several files with one reason
+  "extended attributes not kept for N files: a, b, c, … (reason)". A
+  long reason is cut; a module too old for the request is named as such.
+  After a timeout or that answer the module is not asked again during the
+  action; the remaining files are reported with the same reason. Nothing
+  is said when the module finds none.
 - Before each operation, the entry on disk is checked against the
   comparison: same kind on each side involved, and for files, links and
-  kind differences the same size and modification time. What is deleted
-  must be as it was when the question was asked, a directory with
-  everything in it. Every component of the target's parent
-  directory must be a real directory inside the root, not a symbolic
-  link, and each root the same directory as at the last full comparison
-  (not an empty mount point). A one-sided entry is deleted only when the
-  other root is there and the entry is absent in it. An entry that fails a
-  check is skipped and reported with the reason.
+  kind differences the same size and modification time, for a link also
+  the same target (targets that differ only in what is not UTF-8 count
+  as the same). What is deleted must be as it was when the question was
+  asked, a directory with everything in it. Every component of the
+  target's parent directory must be a real directory inside the root,
+  not a symbolic link, and each root the same directory as at the last
+  full comparison (not an empty mount point). A one-sided entry is
+  deleted only when the other root is there and the entry is absent in
+  it. An entry that fails a check is skipped and reported with the
+  reason.
 - A directory that was read only in part, or holds an entry that could not
   be compared, is not deleted: what is unknown on one side may be the only
   copy on the other.

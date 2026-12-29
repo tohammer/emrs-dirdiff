@@ -150,10 +150,10 @@ it catches up when it is shown again.
 
 The tree view is the default. Each line has a status letter (`M` changed,
 `A` only in A, `B` only in B, `T` kind differs, `!` error, `·` still
-comparing), the name indented by depth, and on the right the sizes and
-the line counts of changed text files. A `*` after the letter marks the
-entry. Directories with differences are expanded to the first three
-levels.
+comparing, `?` incomplete), the name indented by depth, and on the right
+the sizes and the line counts of changed text files. A `*` after the
+letter marks the entry. Directories with differences are expanded to the
+first three levels.
 
 ```
 M    changed.txt            6 → 8         +2 −1
@@ -258,6 +258,12 @@ comparison showed:
   place when it is complete. If it fails or is stopped, the target stays as
   it was. Other hard links to an overwritten file keep their contents. A
   write-protected file is not overwritten.
+- On Linux an overwritten file keeps its own `user.*` extended attributes;
+  those of the source are not copied. So one that describes the old
+  contents, such as a stored checksum, is then outdated, as after `cp`.
+  When they cannot be kept, the file is copied all the same, and the
+  message says for which entries and why. On macOS the attributes of an
+  overwritten file are lost.
 - Copying a directory present on both sides copies the differences listed
   below it, one entry at a time: changed files, entries only on the source
   side, kind differences. Nothing else in it is touched: ignored, hidden
@@ -306,15 +312,28 @@ is overwritten, replaced or deleted, else `y-or-n-p`.
 Before each operation the entry is checked on disk against the
 comparison: the same kind on each side involved and, for files, links
 and kind differences, the same size and modification time (to the
-second). What is deleted must also be as it was when the question was
-asked, with everything in it. Every directory between the root and the
-entry must be a real directory, not a symbolic link, so an operation
-never reaches outside the roots. The roots must still be the directories
-that were compared, not what is left after a disk was unmounted. Before
-an entry present on one side is deleted, the other side must be there
-without it. An entry that fails is skipped and reported with the reason;
-`g` brings the view up to date. Relative paths are appended to the roots
-as they are, so an entry named `~` is not the home directory.
+second), and for a symbolic link the same target. What is deleted must
+also be as it was when the question was asked, with everything in it.
+Every directory between the root and the entry must be a real directory,
+not a symbolic link, so an operation never reaches outside the roots.
+The roots must still be the directories of the last comparison of
+everything. Before an entry present on one side is deleted, the other
+side must be there without it. An entry that fails is skipped and
+reported with the reason; `g` brings the view up to date.
+Relative paths are appended to the roots as they are, so an entry named `~`
+is not the home directory.
+
+An unmounted disk can leave an empty directory in the place of a root, so
+that everything looks one-sided. The buffer remembers which directory each
+root was when the pair was opened. While the last comparison of everything
+(`g`, an option that compares again, `x`) found another one, the header
+and every question of copy and delete say so, for example `B is another
+directory than when this comparison was opened (disk unmounted?)`; the
+action stays allowed. The warning goes when a later comparison finds the
+first directory again. A disk that is mounted again can get another device
+number and then warns too. Opening the pair again with `emrs-dirdiff`
+clears the warning and remembers the directories anew. A disk that was
+already unmounted when the pair was opened is not noticed.
 
 - Copy and delete run in Emacs and block it until they finish, which
   takes a while for large directories.
@@ -334,6 +353,16 @@ behind it (`C-g` keeps its usual meaning). The header then reads
 compared to the end, the header says "Incomplete", also when a later
 comparison of one entry finishes; `g` compares everything. A stopped or
 failed comparison of a single path keeps the results it was to replace.
+
+A directory that was not compared to the end does not look identical or
+finished: without a difference below it, its row has the letter `?` and
+says "incomplete"; else its counts end in "so far". The tree shows such a
+row also while identical entries are hidden. A name filter keeps it when
+its path matches, a status filter hides it. A directory in which nothing
+was found before the stop has no row; only the header tells of it. `D`
+deletes an unfinished directory, and the question says that it was not
+fully compared.
+
 Killing the buffer, or changing its major mode, stops its comparison
 too. `g` compares everything again; after an error such as a failed
 module load it also starts a new instance. `c`, `t`, `W` and `i` change
@@ -402,7 +431,7 @@ build` so `Cargo.lock` follows), in `emrs-dirdiff-module-version` and in
 the `;; Version:` header of `lisp/emrs-dirdiff.el` (a test checks that they
 agree), merge, and push the tag `vX.Y.Z`; the release workflow builds,
 tests and publishes the module files. Then set the three to the next
-`-snapshot` version, for example `0.3.0-snapshot` (emrs ADR 0008): the
+`-snapshot` version, for example `0.4.0-snapshot` (emrs ADR 0008): the
 installer downloads only the release of the exact version and never for a
 `-snapshot` one.
 

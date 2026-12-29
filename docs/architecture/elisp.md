@@ -78,17 +78,21 @@ Buffer-local hash tables keyed by relative path:
   comparisons.
 
 A directory's displayed status comes from these: its own item, else
-changed when anything below differs, else comparing while running and not
-`done`.
+changed when anything below differs, else same when `done`, else comparing
+while running and incomplete after that. `emrs-dirdiff--unfinished-p` (a
+directory on both sides without `done`) also marks the delete operations
+whose question says "not fully compared".
 
 A subtree rescan rebuilds `--children` and `--counts` from the remaining
-items, keeps the rescanned path among its parent's children only when it
-is a directory present on both sides, and adjusts the ancestors' `done`
-counts by the difference of the subtree's new and old `:same`; a single
-file counts 1 while it is identical, which the disk tells after a rescan
-that brought no item
-(`--rescan`). The results it replaces wait in `--replaced`;
-`emrs-dirdiff--model-restore` puts them back when it is stopped or fails.
+items, `done` directories and unfinished directories
+(`--unfinished-dirs`: one with every difference below it resolved is
+known from `--children` alone), keeps the rescanned path among its
+parent's children only when it is a directory present on both sides, and
+adjusts the ancestors' `done` counts by the difference of the subtree's
+new and old `:same`; a single file counts 1 while it is identical, which
+the disk tells after a rescan that brought no item (`--rescan`). The
+results it replaces wait in `--replaced`; `emrs-dirdiff--model-restore`
+puts them back when it is stopped or fails.
 After `emrs-cancel`, `--on-end` also sends `(:cancel)`: the module then has
 its identical entries back before it answers the next `:same`.
 When it ends `done`, `emrs-dirdiff--rescan-ended` removes a path
@@ -112,6 +116,14 @@ wanted position is kept and tried again on later redraws while point has
 not moved. The timer-driven redraws skip a buffer no window shows and set
 `--dirty`; `emrs-dirdiff--on-shown`, in `window-buffer-change-functions`,
 redraws it when a window shows it again.
+
+Root warning: a comparison of everything records the file identifier of
+each root in `--root-ids`, and in `--opened-ids` for a side that has none
+there. `emrs-dirdiff--root-warning` names the sides where both are known
+and differ; the header shows it on a line of its own and
+`emrs-dirdiff--warned` puts it before the question of a copy or delete.
+`emrs-dirdiff--open` empties `--opened-ids` when it reuses a buffer, and
+`swap` exchanges its sides.
 
 Header errors: an instance error, a failed comparison, or an `error` item
 for the root replace the counts with the message and the key to restart.
@@ -164,13 +176,15 @@ replaced or deleted.
 Paths are joined to the roots by concatenation (`emrs-dirdiff--file`),
 never `expand-file-name`, which turns a top-level `~` into the home
 directory. Before each operation `emrs-dirdiff--op-problem` checks the
-entry on disk with `file-attributes` (which does not follow links) against
-the item, `emrs-dirdiff--parents` that every directory down to the entry is
-a real one, and `emrs-dirdiff--root-there-p` that the roots have the file
-identifiers recorded when the last full comparison started (`--root-ids`).
-For the deletion of a one-sided entry it checks the other side too: the
-root is there and the entry absent. An entry that fails is skipped and
-reported with the reason.
+entry on disk with `file-attributes` (which does not follow links)
+against the item (size, time to the second and, for a link, the
+`:target` of its side; see `emrs-dirdiff--target-matches-p`),
+`emrs-dirdiff--parents` that every directory down to the entry is a real
+one, and `emrs-dirdiff--root-there-p` that the roots have the file
+identifiers recorded when the last full comparison started
+(`--root-ids`). For the deletion of a one-sided entry it checks the
+other side too: the root is there and the entry absent. An entry that
+fails is skipped and reported with the reason.
 
 A `delete` and a `replace` carry `:seen`, what they delete as it is on disk
 when the question is asked (`emrs-dirdiff--seen`; for a directory a survey
@@ -197,7 +211,16 @@ only when all its operations were done.
 
 `emrs-dirdiff--op-copy` makes every copy under a name from
 `emrs-dirdiff--temporary-name` in the target's directory, checks the
-operation again and renames the copy into place (ADR 0005).
+operation again and renames the copy into place (ADR 0005). Before the
+check, for an `overwrite` on GNU/Linux, `emrs-dirdiff--keep-attributes`
+has the module give the copy the `user.*` attributes of the target
+(request `:keep-attributes`, names encoded as on disk). It waits for the
+answer, so `C-g` ends it like the copy. A failure does not stop the
+action: the reason goes into the operation's `:unkept`, which the report
+lists by reason (`emrs-dirdiff--unkept-text`), and the mode of the copy
+is put back should the module still have it writable. After a timeout or
+an unknown request the module is not asked again during the action
+(`emrs-dirdiff--gave-up`).
 `emrs-dirdiff--copy-directory` copies entry by entry: `copy-directory` stops
 at a special file and takes the modes of new files from the umask.
 `emrs-dirdiff--perform` binds `inhibit-quit`; only the copying and deletions

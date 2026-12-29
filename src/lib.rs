@@ -7,8 +7,10 @@
 //! Requests and stream items are specified in
 //! `docs/specs/2026-10-14-emrs-dirdiff-v1.md`: `walk` lists and pairs one
 //! directory level, `compare` decides about one file pair, `session` runs
-//! a comparison on a thread pool and keeps the identical entries.
+//! a comparison on a thread pool and keeps the identical entries, `attrs`
+//! keeps the extended attributes of an overwritten file.
 
+mod attrs;
 mod compare;
 mod service;
 mod session;

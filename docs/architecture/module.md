@@ -16,6 +16,13 @@ the store; `:cancel` and instance stop set the running comparison's stop
 flag. Request paths go through `session::parse_rel`, which refuses `..`,
 absolute paths and other components that leave the roots.
 
+`:keep-attributes` (`attrs::keep`, Linux only) runs on an emrs pool
+thread. It reads the `user.` attributes of the old file and sets them on
+the copy through one open file, not by name: a read-only copy needs mode
+0600 meanwhile, and the old mode is put back also if Elisp gave up and
+renamed the file. A read-only set-group-ID copy is left as it is, since a
+`chmod` could drop the bit; that is reported as a failure.
+
 ## Session
 
 `run` submits the first task to the pool (for a single entry, listing its
@@ -33,6 +40,10 @@ counter of outstanding work and a link to its parent; the task that
 finishes the last unit emits `done` and completes the parent in turn, so
 no barrier is needed. Completing the root sends the summary and ends the
 stream.
+
+The side of an item (`session::Side`: size, modification time and, for a
+link, its target as `Option<Box<str>>`, so a file costs no allocation) is
+what Elisp checks the entry against before an action.
 
 Identical entries are not sent but stored per directory (`Store`) under a
 mutex. The store write is checked against the stop flag under the lock, so

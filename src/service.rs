@@ -4,18 +4,23 @@
 //!
 //! Requests (spec, "The service"): `:compare` answers with a stream run by
 //! [`session::run`] on a thread of its own, so `handle` returns at once;
-//! `:same` answers from the instance's result store; `:cancel` stops the
+//! `:same` answers from the instance's result store; `:keep-attributes`
+//! gives a copy the attributes of the file it replaces; `:cancel` stops the
 //! running comparison. A new `:compare`, `:cancel` and stopping the
 //! instance stop the running comparison.
 
 use emrs::{Context, Error, Reply, Service};
 use serde::Deserialize;
+use serde::de::{Deserializer, Visitor};
+use std::ffi::OsString;
+use std::fmt;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::session::{self, Roots, Settings, Store};
-use crate::{compare, walk};
+use crate::{attrs, compare, walk};
 
 /// Start arguments: `(:a "/abs/dir/a" :b "/abs/dir/b")`.
 #[derive(Debug, Clone, Deserialize)]
@@ -45,6 +50,28 @@ fn default_true() -> bool {
     true
 }
 
+/// A file name, from a string of any bytes.
+#[derive(Debug)]
+pub struct FileName(pub PathBuf);
+
+impl<'de> Deserialize<'de> for FileName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Bytes;
+        impl Visitor<'_> for Bytes {
+            type Value = FileName;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a file name")
+            }
+
+            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<FileName, E> {
+                Ok(FileName(OsString::from_vec(bytes).into()))
+            }
+        }
+        deserializer.deserialize_byte_buf(Bytes)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub enum Request {
     /// `(:compare :path P :by content|size-time :ignore-files BOOL :whitespace BOOL :hidden BOOL)`.
@@ -68,6 +95,8 @@ pub enum Request {
     },
     /// `(:digest :side a|b :paths (P...))`.
     Digest { side: RootName, paths: Vec<String> },
+    /// `(:keep-attributes :from FILE :to FILE)`, absolute names, unibyte.
+    KeepAttributes { from: FileName, to: FileName },
     /// `(:cancel)`.
     Cancel,
 }
@@ -167,6 +196,11 @@ impl Service for DirdiffService {
                     reply.ok(digests);
                 });
             }
+            // On another thread, as a file system can be slow to answer.
+            Request::KeepAttributes { from, to } => ctx.spawn(move |_| match attrs::keep(&from.0, &to.0) {
+                Ok(()) => reply.ok(()),
+                Err(error) => reply.err(error),
+            }),
             Request::Cancel => {
                 self.stop_running();
                 reply.ok(());
@@ -205,11 +239,13 @@ mod tests {
         }
     }
 
-    use crate::session::Item;
+    use crate::session::{Item, Side};
     use emrs::StreamEnd;
     use emrs::testing::StreamResult;
     use std::collections::HashMap;
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::time::{Duration, Instant};
 
@@ -313,9 +349,9 @@ mod tests {
         let changed = &items["changed.txt"];
         assert_eq!((changed.kind, changed.status), (Some("file"), Some("changed")));
         assert_eq!(changed.lines, Some((2, 1)));
-        assert_eq!(changed.a.map(|s| s.size), Some(6));
-        assert_eq!(changed.b.map(|s| s.size), Some(8));
-        assert!(changed.a.unwrap().mtime > 1.0e9);
+        assert_eq!(changed.a.as_ref().map(|s| s.size), Some(6));
+        assert_eq!(changed.b.as_ref().map(|s| s.size), Some(8));
+        assert!(changed.a.as_ref().unwrap().mtime > 1.0e9);
 
         let only_a = &items["only_a.txt"];
         assert_eq!((only_a.kind, only_a.status), (Some("file"), Some("only-a")));
@@ -347,6 +383,46 @@ mod tests {
     }
 
     #[test]
+    fn links_are_sent_with_their_targets() {
+        let t = Trees::new();
+        symlink("one", t.a.join("diff")).unwrap();
+        symlink("three", t.b.join("diff")).unwrap();
+        for d in [&t.a, &t.b] {
+            symlink("there", d.join("same_link")).unwrap();
+        }
+        symlink("lone", t.a.join("only_a")).unwrap();
+        symlink("lone_b", t.b.join("only_b")).unwrap();
+        symlink("to", t.a.join("kind_a")).unwrap();
+        put(&t.b, "kind_a", "file");
+        put(&t.a, "kind_b", "file");
+        symlink("to_b", t.b.join("kind_b")).unwrap();
+        let bytes = OsStr::from_bytes(b"x\xffy");
+        // Not every file system takes such a target.
+        let lossy = symlink(bytes, t.a.join("bytes")).is_ok();
+        put(&t.a, "file", "1");
+        put(&t.b, "file", "22");
+
+        let mut host = t.host();
+        let (items, _) = split(host.call_stream::<Item>(compare("")).unwrap());
+        let targets = |item: &Item| {
+            let of = |side: &Option<Side>| side.as_ref().and_then(|s| s.target.as_deref().map(str::to_owned));
+            (of(&item.a), of(&item.b))
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(targets(&items["diff"]), (some("one"), some("three")));
+        assert_eq!(targets(&items["only_a"]), (some("lone"), None));
+        assert_eq!(targets(&items["only_b"]), (None, some("lone_b")));
+        assert_eq!(targets(&items["kind_a"]), (some("to"), None));
+        assert_eq!(targets(&items["kind_b"]), (None, some("to_b")));
+        assert_eq!(targets(&items["file"]), (None, None));
+        if lossy {
+            assert_eq!(targets(&items["bytes"]), (some("x\u{fffd}y"), None));
+        }
+        let same_link = host.call::<Vec<Item>>(same("")).unwrap();
+        assert_eq!(targets(&same_link[0]), (some("there"), some("there")));
+    }
+
+    #[test]
     fn same_lists_the_identical_entries_of_a_directory_sorted() {
         let t = fixture();
         both(&t, "a_first", "1");
@@ -358,7 +434,7 @@ mod tests {
         assert_eq!(paths(&root), ["a_first", "link_same", "same.txt"]);
         let s = &root[2];
         assert_eq!((s.kind, s.status), (Some("file"), Some("same")));
-        assert_eq!(s.a.map(|m| m.size), Some(5));
+        assert_eq!(s.a.as_ref().map(|m| m.size), Some(5));
         assert!(s.b.is_some());
         assert_eq!(root[1].kind, Some("link"));
         assert_eq!(paths(&host.call::<Vec<Item>>(same("sub")).unwrap()), ["sub/same2"]);
@@ -739,10 +815,10 @@ mod tests {
         assert_eq!(item.status, Some("error"), "{broken}: {item:?}");
         let message = item.message.as_deref().unwrap();
         assert!(message.starts_with(&format!("cannot tell whether it is in {}: ", broken.to_uppercase())), "{message}");
-        let (unknown, other) = if broken == "a" { (item.a, item.b) } else { (item.b, item.a) };
+        let (unknown, other) = if broken == "a" { (&item.a, &item.b) } else { (&item.b, &item.a) };
         assert_eq!((unknown.is_some(), other.is_some()), (false, listed), "{broken}: {item:?}");
         // An error of kind "dir" is a directory on both sides for Elisp.
-        let dir = other.is_some_and(|s| s.size == 0);
+        let dir = other.as_ref().is_some_and(|s| s.size == 0);
         assert_eq!(item.kind, if listed && !dir { Some("file") } else { None }, "{broken}: {item:?}");
     }
 
@@ -945,5 +1021,21 @@ mod tests {
                 summary.files.unwrap()
             );
         }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn keep_attributes_takes_the_file_names_as_bytes() {
+        let t = Trees::new();
+        put(&t.a, "old", "old");
+        let new = t.b.join(OsStr::from_bytes(b"x\xff"));
+        if fs::write(&new, "new").is_err() || xattr::set(t.a.join("old"), "user.one", b"1").is_err() {
+            return;
+        }
+        let mut host = t.host();
+        let request = |from: PathBuf| Request::KeepAttributes { from: FileName(from), to: FileName(new.clone()) };
+        host.call::<()>(request(t.a.join("old"))).unwrap();
+        assert_eq!(xattr::get(&new, "user.one").unwrap(), Some(b"1".to_vec()));
+        let error = host.call::<()>(request(t.a.join("missing"))).unwrap_err().to_string();
+        assert!(error.contains("No such file"), "{error}");
     }
 }

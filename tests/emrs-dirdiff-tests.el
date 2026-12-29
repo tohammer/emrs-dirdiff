@@ -1975,7 +1975,8 @@ nothing is left in it."
       ;; Stopped before `d' was finished, but after `d/sub'.
       (setq emrs-dirdiff--incomplete nil)
       (remhash "d" emrs-dirdiff--done)
-      (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A)"))
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?a)
+                     "  d (A; not fully compared)"))
       (puthash "d" 'open emrs-dirdiff--folds)
       (emrs-dirdiff--redraw)
       (should (equal (emrs-dirdiff-test--delete-row "d/sub" ?a) "  d/sub (A; identical)"))
@@ -2115,6 +2116,111 @@ nothing is left in it."
           (should (string-search "skipped, l (changed since the comparison)"
                                  (car emrs-dirdiff-test--messages)))))
       (should (equal (file-symlink-p (concat b "/l")) "precious")))))
+
+;; Retargeted within the same second to a target of equal length: size and
+;; time to the second are what they were, only the target tells.
+
+(defun emrs-dirdiff-test--link (target dir rel)
+  "Make REL in DIR a link to TARGET with a fixed time."
+  (let ((file (concat dir "/" rel)))
+    (make-directory (file-name-directory file) t)
+    (make-symbolic-link target file t)
+    (set-file-times file 1600000000 'nofollow)
+    (should (= (floor (float-time (file-attribute-modification-time
+                                   (file-attributes file))))
+               1600000000))))
+
+(defun emrs-dirdiff-test--refused-p (command path)
+  "Run COMMAND on PATH; non-nil when it was skipped as changed."
+  (emrs-dirdiff-test--goto path)
+  (emrs-dirdiff-test--answering t ?b
+    (funcall command)
+    (and (string-search (format "skipped, %s (changed since the comparison)" path)
+                        (car emrs-dirdiff-test--messages))
+         t)))
+
+(ert-deftest emrs-dirdiff-test-link-retargeted-same-second ()
+  "A link with another target of the same length and time is not acted on."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--link "one" a "differs")
+        (emrs-dirdiff-test--link "three" b "differs")
+        (emrs-dirdiff-test--link "one" b "only")
+        (emrs-dirdiff-test--link "one" b "kind")
+        (emrs-dirdiff-test--put a "kind" "file")
+        (emrs-dirdiff-test--link "one" a "same")
+        (emrs-dirdiff-test--link "one" b "same"))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (should (emrs-dirdiff-test--wait
+               (lambda () (eq (car (gethash "" emrs-dirdiff--same)) 'done))))
+      (emrs-dirdiff--redraw)
+      (dolist (path '("differs" "only" "kind" "same"))
+        (emrs-dirdiff-test--link (if (equal path "differs") "eerht" "two") b path))
+      (dolist (path '("differs" "kind"))
+        (should (emrs-dirdiff-test--refused-p #'emrs-dirdiff-copy-a-to-b path))
+        (should (emrs-dirdiff-test--refused-p #'emrs-dirdiff-delete path)))
+      (dolist (path '("only" "same"))
+        (should (emrs-dirdiff-test--refused-p #'emrs-dirdiff-delete path)))
+      (should (equal (file-symlink-p (concat b "/differs")) "eerht"))
+      (dolist (path '("only" "kind" "same"))
+        (should (equal (file-symlink-p (concat b "/" path)) "two"))))))
+
+(ert-deftest emrs-dirdiff-test-link-retargeted-in-directory ()
+  "The question about a directory says that a link in it was retargeted."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--link "one" a "d/differs")
+        (emrs-dirdiff-test--link "three" b "d/differs")
+        (emrs-dirdiff-test--link "one" a "e/same")
+        (emrs-dirdiff-test--link "one" b "e/same"))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (emrs-dirdiff--redraw)
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?b) "  d (B)"))
+      (emrs-dirdiff-test--link "eerht" b "d/differs")
+      (emrs-dirdiff-test--link "two" b "e/same")
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?b)
+                     "  d (B; changed since the comparison)"))
+      (should (equal (emrs-dirdiff-test--delete-row "e" ?b)
+                     "  e (B; identical; changed since the comparison)")))))
+
+(ert-deftest emrs-dirdiff-test-link-target-not-utf-8 ()
+  "A link with a target that is not UTF-8 has not changed by that."
+  (skip-unless (memq system-type '(gnu/linux berkeley-unix)))
+  ;; The last one is beyond Unicode, which Emacs reads as one character.
+  (dolist (bytes '("x\377y" "x\355\240\200y" "x\364\220\200\200y" "x\342\202"))
+    (let ((target (decode-coding-string bytes 'utf-8-unix)))
+      (emrs-dirdiff-test--with-trees (_root a b buffer)
+          (progn
+            (emrs-dirdiff-test--link target b "only")
+            (emrs-dirdiff-test--link target a "d/same")
+            (emrs-dirdiff-test--link target b "d/same"))
+        (with-current-buffer buffer
+          (emrs-dirdiff-toggle-same)
+          (emrs-dirdiff--redraw)
+          (should (equal (emrs-dirdiff-test--delete-row "d" ?b) "  d (B; identical)"))
+          (should-not (emrs-dirdiff-test--refused-p #'emrs-dirdiff-delete "only"))
+          (should-not (file-attributes (concat b "/only"))))))))
+
+(ert-deftest emrs-dirdiff-test-link-target-sent ()
+  "Items carry the target of a link; an item without one is taken as before."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--link "one" b "l")
+        (emrs-dirdiff-test--put a "f" "x"))
+    (with-current-buffer buffer
+      (should (equal (plist-get (plist-get (gethash "l" emrs-dirdiff--items) :b) :target)
+                     "one"))
+      (should-not (plist-member (plist-get (gethash "f" emrs-dirdiff--items) :a) :target))
+      ;; As a module built before targets were sent has it.
+      (let ((item (gethash "l" emrs-dirdiff--items)))
+        (puthash "l" (plist-put (copy-sequence item) :b
+                                (list :size (plist-get (plist-get item :b) :size)
+                                      :mtime (plist-get (plist-get item :b) :mtime)))
+                 emrs-dirdiff--items))
+      (should-not (emrs-dirdiff-test--refused-p #'emrs-dirdiff-delete "l"))
+      (should-not (file-attributes (concat b "/l"))))))
 
 ;;;; Entries of which one side is not known
 
@@ -2802,6 +2908,246 @@ the trash under their own names; copies in the making do not."
         (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
         (should (equal (emrs-dirdiff-test--tree-state b) before))))))
 
+;;;; Directories not compared to the end
+
+(defmacro emrs-dirdiff-test--with-unfinished (vars &rest body)
+  "Bind VARS (ROOT A B BUFFER) to trees for `emrs-dirdiff-test--cut-short'.
+BODY runs after a comparison of them that finished.  In `open' nothing
+differs, in `part' one file does; `done' is the same on both sides."
+  (declare (indent 1))
+  `(emrs-dirdiff-test--with-trees ,vars
+       (progn
+         (dolist (dir (list ,(nth 1 vars) ,(nth 2 vars)))
+           (dolist (name '("open/sub/s" "open/t" "part/sub/s" "done/s"))
+             (emrs-dirdiff-test--put dir name "same")))
+         (emrs-dirdiff-test--put ,(nth 1 vars) "part/c" "1")
+         (emrs-dirdiff-test--put ,(nth 2 vars) "part/c" "22"))
+     (with-current-buffer ,(nth 3 vars)
+       ,@body)))
+
+(defun emrs-dirdiff-test--cut-short (status)
+  "Compare everything again and end with STATUS before `open' and `part' do.
+The items are given here, so the result does not depend on timing."
+  (emrs-dirdiff--compare "")
+  (emrs-dirdiff--cancel-stream)
+  (dolist (item '((:path "done" :kind "dir" :status "done" :same 1)
+                  (:path "open/sub" :kind "dir" :status "done" :same 1)
+                  (:path "part/sub" :kind "dir" :status "done" :same 1)
+                  (:path "part/c" :kind "file" :status "changed"
+                         :a (:size 1 :mtime 1.0) :b (:size 2 :mtime 1.0))))
+    (emrs-dirdiff--model-add item))
+  (emrs-dirdiff--on-end status (and (eq status 'failed) '(:message "boom")))
+  (emrs-dirdiff--redraw))
+
+(defun emrs-dirdiff-test--row (path)
+  "Return the line of PATH without properties and trailing blanks, or nil."
+  (emrs-dirdiff--redraw)
+  (when-let* ((pos (gethash path emrs-dirdiff--line-index)))
+    (save-excursion
+      (goto-char pos)
+      (string-trim-right
+       (buffer-substring-no-properties (point) (line-end-position))))))
+
+(ert-deftest emrs-dirdiff-test-incomplete-rows ()
+  "After a stop or a failure no unfinished directory looks same or finished."
+  (emrs-dirdiff-test--with-unfinished (_root _a _b buffer)
+    (dolist (status '(cancelled failed))
+      (emrs-dirdiff-test--cut-short status)
+      (should (string-match-p "\\`\\?  ▸ open/ +incomplete\\'"
+                              (emrs-dirdiff-test--row "open")))
+      (goto-char (gethash "open" emrs-dirdiff--line-index))
+      (should (eq (get-text-property (point) 'face) 'emrs-dirdiff-incomplete))
+      (should (string-match-p "\\`M +▾ part/ +1 changed so far\\'"
+                              (emrs-dirdiff-test--row "part")))
+      ;; Finished ones are as before.
+      (should-not (emrs-dirdiff-test--row "done"))
+      (emrs-dirdiff-toggle-same)
+      (should (string-match-p "done/ +1 same\\'" (emrs-dirdiff-test--row "done")))
+      (emrs-dirdiff-toggle-same))))
+
+(ert-deftest emrs-dirdiff-test-incomplete-filters ()
+  "A name filter keeps an unfinished directory it matches; a status filter
+hides it, as it does errors."
+  (emrs-dirdiff-test--with-unfinished (_root _a _b buffer)
+    (emrs-dirdiff-test--cut-short 'cancelled)
+    (emrs-dirdiff-filter-name "ope")
+    (should (emrs-dirdiff-test--row "open"))
+    (should-not (emrs-dirdiff-test--row "part"))
+    (emrs-dirdiff-filter-name "")
+    (emrs-dirdiff-cycle-status-filter)
+    (should (emrs-dirdiff-test--row "part"))
+    (should-not (emrs-dirdiff-test--row "open"))))
+
+(ert-deftest emrs-dirdiff-test-incomplete-rescans ()
+  "A finished rescan of a directory or above it makes it finished; one
+inside it does not; a stopped one keeps what was there."
+  (emrs-dirdiff-test--with-unfinished (_root _a _b buffer)
+    (emrs-dirdiff-test--cut-short 'cancelled)
+    (cl-flet ((rescan (path)
+                (emrs-dirdiff--rescan-paths (list path))
+                (should (eq (emrs-dirdiff-test--wait-done buffer) 'done)))
+              (status (path) (emrs-dirdiff--status path)))
+      ;; Inside.
+      (dolist (path '("open/sub" "open/t"))
+        (rescan path)
+        (should (eq (status "open") 'incomplete)))
+      ;; A stopped one of the directory itself.
+      (emrs-dirdiff--rescan-paths '("open"))
+      (emrs-dirdiff-stop)
+      (should (eq (status "open") 'incomplete))
+      ;; The directory itself.
+      (rescan "open")
+      (should (eq (status "open") 'same))
+      (should (eq (status "part") 'changed))
+      (should (string-suffix-p "so far" (emrs-dirdiff-test--row "part")))
+      (rescan "part")
+      (should (string-suffix-p "1 changed" (emrs-dirdiff-test--row "part")))
+      ;; A stopped rescan after that keeps the finished results.
+      (emrs-dirdiff--rescan-paths '("open"))
+      (emrs-dirdiff-stop)
+      (should (eq (status "open") 'same))
+      ;; Everything, after a stop.
+      (emrs-dirdiff-test--cut-short 'cancelled)
+      (should (eq (status "open") 'incomplete))
+      (emrs-dirdiff-rescan)
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (should (eq (status "open") 'same))
+      (should (string-suffix-p "1 changed" (emrs-dirdiff-test--row "part"))))))
+
+;; A directory with no finished subdirectory is known from its entries
+;; alone; a rescan that leaves none of them must not lose it.
+
+(defmacro emrs-dirdiff-test--with-bare (vars files &rest body)
+  "Bind VARS (ROOT A B BUFFER); each of FILES differs between A and B.
+BODY runs after a comparison stopped with all of them found and no
+directory finished."
+  (declare (indent 2))
+  `(emrs-dirdiff-test--with-trees ,vars
+       (dolist (file ,files)
+         (emrs-dirdiff-test--put ,(nth 1 vars) file "new\n")
+         (emrs-dirdiff-test--put ,(nth 2 vars) file "old, longer\n"))
+     (with-current-buffer ,(nth 3 vars)
+       (emrs-dirdiff--compare "")
+       (emrs-dirdiff--cancel-stream)
+       (dolist (file ,files)
+         (emrs-dirdiff--model-add
+          (list :path file :kind "file" :status "changed"
+                :a (list :size 4 :mtime (float-time (emrs-dirdiff-test--mtime
+                                                     (concat ,(nth 1 vars) "/" file))))
+                :b (list :size 12 :mtime (float-time (emrs-dirdiff-test--mtime
+                                                      (concat ,(nth 2 vars) "/" file)))))))
+       (emrs-dirdiff--on-end 'cancelled nil)
+       (emrs-dirdiff--redraw)
+       ,@body)))
+
+(defun emrs-dirdiff-test--copy (path)
+  "Copy PATH from A to B and wait for its rescan."
+  (emrs-dirdiff-test--goto path)
+  (emrs-dirdiff-test--answering t nil
+    (emrs-dirdiff-copy-a-to-b)
+    (should (equal (car emrs-dirdiff-test--messages) "Copy A → B: 1 of 1 done")))
+  (should (eq (emrs-dirdiff-test--wait-done (current-buffer)) 'done)))
+
+(defun emrs-dirdiff-test--incomplete-row-p (path)
+  "Non-nil when PATH has a row that says it is incomplete."
+  (string-match-p "\\`\\? +▸ .*/ +incomplete\\'"
+                  (or (emrs-dirdiff-test--row path) "")))
+
+(ert-deftest emrs-dirdiff-test-incomplete-kept-over-other-rescans ()
+  "An unfinished directory whose differences are all resolved keeps its
+row while others are compared again."
+  (emrs-dirdiff-test--with-bare (_root _a _b buffer) '("p/c" "q/c" "r/c")
+    (emrs-dirdiff-test--copy "p/c")
+    (should (emrs-dirdiff-test--incomplete-row-p "p"))
+    (emrs-dirdiff-test--copy "q/c")
+    (should (emrs-dirdiff-test--incomplete-row-p "p"))
+    (should (emrs-dirdiff-test--incomplete-row-p "q"))
+    (emrs-dirdiff-test--copy "r/c")
+    (dolist (path '("p" "q" "r"))
+      (should (emrs-dirdiff-test--incomplete-row-p path)))
+    ;; A name filter keeps them too.
+    (emrs-dirdiff-filter-name "p")
+    (should (emrs-dirdiff-test--incomplete-row-p "p"))
+    (emrs-dirdiff-filter-name "")
+    ;; Its own comparison to the end finishes it, one of everything all.
+    (emrs-dirdiff--rescan-paths '("p"))
+    (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+    (should-not (emrs-dirdiff-test--row "p"))
+    (should (emrs-dirdiff-test--incomplete-row-p "q"))
+    (emrs-dirdiff-rescan)
+    (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+    (dolist (path '("q" "r"))
+      (should-not (emrs-dirdiff-test--row path)))))
+
+(ert-deftest emrs-dirdiff-test-incomplete-kept-over-stopped-rescan ()
+  "A stopped rescan of an unfinished directory with nothing below leaves it."
+  (emrs-dirdiff-test--with-bare (_root _a _b buffer) '("p/c")
+    (emrs-dirdiff-test--copy "p/c")
+    (dotimes (_ 2)
+      (emrs-dirdiff-test--goto "p")
+      (emrs-dirdiff-rescan '(4))
+      (should (eq (emrs-dirdiff--status "p") 'comparing))
+      (emrs-dirdiff-stop)
+      (should (emrs-dirdiff-test--incomplete-row-p "p")))))
+
+(ert-deftest emrs-dirdiff-test-incomplete-nested ()
+  "Nested unfinished directories stay, unless a side no longer has them."
+  (emrs-dirdiff-test--with-bare (_root a b buffer) '("p/s/t/c" "q/c")
+    (cl-flet ((rescan (path)
+                (emrs-dirdiff--rescan-paths (list path))
+                (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))))
+      (emrs-dirdiff-test--copy "p/s/t/c")
+      (emrs-dirdiff-test--copy "q/c")
+      (dolist (path '("p" "p/s" "p/s/t" "q"))
+        (should (eq (emrs-dirdiff--status path) 'incomplete)))
+      ;; A stopped one in the middle.
+      (emrs-dirdiff--rescan-paths '("p/s"))
+      (emrs-dirdiff-stop)
+      (dolist (path '("p" "p/s" "p/s/t" "q"))
+        (should (eq (emrs-dirdiff--status path) 'incomplete)))
+      ;; Gone on both sides, with what was below it.
+      (delete-directory (concat a "/p/s") t)
+      (delete-directory (concat b "/p/s") t)
+      (rescan "p/s")
+      (dolist (path '("p/s" "p/s/t"))
+        (should-not (emrs-dirdiff-test--row path)))
+      (should (emrs-dirdiff-test--incomplete-row-p "p"))
+      (rescan "q/c")
+      (should-not (emrs-dirdiff-test--row "p/s"))
+      ;; Gone on one side.
+      (delete-directory (concat a "/q") t)
+      (rescan "q")
+      (should (eq (emrs-dirdiff--status "q") 'only-b))
+      (should (emrs-dirdiff-test--incomplete-row-p "p")))))
+
+(ert-deftest emrs-dirdiff-test-question-not-fully-compared ()
+  "The question before deleting an unfinished directory says so; it can
+still be deleted."
+  (emrs-dirdiff-test--with-unfinished (_root a _b buffer)
+    (emrs-dirdiff-test--cut-short 'cancelled)
+    (cl-flet ((question ()
+                (emrs-dirdiff-test--answering nil ?a
+                  (emrs-dirdiff-delete)
+                  (split-string (car emrs-dirdiff-test--prompts) "\n"))))
+      (emrs-dirdiff-test--goto "open")
+      (let ((lines (question)))
+        (should (string-search ", 1 directory not fully compared" (nth 0 lines)))
+        (should (string-prefix-p "  open (A; not fully compared" (nth 1 lines))))
+      ;; Among marked entries; a finished one is not named so.
+      (emrs-dirdiff-toggle-same)
+      (dolist (path '("done" "open" "part"))
+        (puthash path t emrs-dirdiff--marks))
+      (let ((lines (question)))
+        (should (string-search ", 2 directories not fully compared" (nth 0 lines)))
+        (should-not (string-search "not fully" (nth 1 lines)))
+        (should (string-search "not fully compared" (nth 2 lines)))
+        (should (string-search "not fully compared" (nth 3 lines))))
+      (clrhash emrs-dirdiff--marks)
+      (emrs-dirdiff-test--goto "open")
+      (emrs-dirdiff-test--answering t ?a (emrs-dirdiff-delete))
+      (should-not (file-exists-p (concat a "/open")))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done)))))
+
 ;;;; Rescans, stopping and hidden buffers
 
 (ert-deftest emrs-dirdiff-test-rescan-of-vanished-path ()
@@ -3022,6 +3368,182 @@ the header claim a complete result; only `g' does."
 (defconst emrs-dirdiff-test--file (or load-file-name buffer-file-name)
   "The file of these tests, from which the repository root is found.")
 
+;;;; A root that is another directory than at the opening
+
+(defun emrs-dirdiff-test--whole-header (buffer)
+  "All header lines of BUFFER."
+  (with-current-buffer buffer
+    (emrs-dirdiff--redraw)
+    (save-excursion
+      (goto-char (point-min))
+      (search-forward "\n\n")
+      (buffer-substring-no-properties (point-min) (match-beginning 0)))))
+
+(defun emrs-dirdiff-test--replace (root dir)
+  "Put an empty directory in the place of DIR, which is moved aside in ROOT.
+The old one still exists, so the new one has another identity."
+  (rename-file dir (concat root "/aside"))
+  (make-directory dir))
+
+(defun emrs-dirdiff-test--put-back (root dir)
+  "Undo `emrs-dirdiff-test--replace' of DIR."
+  (delete-directory dir t)
+  (rename-file (concat root "/aside") dir))
+
+(defun emrs-dirdiff-test--compare-again (buffer &optional command)
+  "Run COMMAND (default g) in BUFFER and wait until it is done."
+  (with-current-buffer buffer
+    (funcall (or command #'emrs-dirdiff-rescan)))
+  (should (eq (emrs-dirdiff-test--wait-done buffer) 'done)))
+
+(defconst emrs-dirdiff-test--other-b
+  (concat "B is another directory than when this comparison was opened"
+          " (disk unmounted?)"))
+
+(ert-deftest emrs-dirdiff-test-other-root-header ()
+  "The header warns while the last full comparison found another root."
+  (emrs-dirdiff-test--with-fixture (root _a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should (string-search (concat "\n" emrs-dirdiff-test--other-b)
+                           (emrs-dirdiff-test--whole-header buffer)))
+    (with-current-buffer buffer
+      (goto-char (point-min))
+      (search-forward emrs-dirdiff-test--other-b)
+      (should (eq (get-text-property (match-beginning 0) 'face) 'warning)))
+    ;; An option toggle compares again and keeps what was remembered.
+    (emrs-dirdiff-test--compare-again buffer #'emrs-dirdiff-toggle-whitespace)
+    (should (string-search emrs-dirdiff-test--other-b
+                           (emrs-dirdiff-test--whole-header buffer)))
+    (emrs-dirdiff-test--put-back root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should-not (string-search "another directory"
+                               (emrs-dirdiff-test--whole-header buffer)))))
+
+(ert-deftest emrs-dirdiff-test-other-root-both ()
+  "One warning names both roots when both are other directories."
+  (emrs-dirdiff-test--with-fixture (root a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (rename-file a (concat root "/aside-a"))
+    (make-directory a)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should (string-search
+             (concat "A and B are other directories than when this comparison"
+                     " was opened (disk unmounted?)")
+             (emrs-dirdiff-test--whole-header buffer)))))
+
+(ert-deftest emrs-dirdiff-test-other-root-questions ()
+  "Every copy and delete question starts with the warning; both still run."
+  (emrs-dirdiff-test--with-fixture (root a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (with-current-buffer buffer
+      (let ((warned (concat "Warning: " emrs-dirdiff-test--other-b "\n")))
+        ;; More marked entries than the question lists.
+        (dotimes (i 12)
+          (emrs-dirdiff-test--put a (format "many%02d" i) "x"))
+        (emrs-dirdiff-test--compare-again buffer)
+        (dotimes (i 12)
+          (puthash (format "many%02d" i) t emrs-dirdiff--marks))
+        (dolist (command (list #'emrs-dirdiff-copy-a-to-b #'emrs-dirdiff-delete))
+          (emrs-dirdiff-test--answering nil ?a
+            (funcall command)
+            (should (string-prefix-p warned (car emrs-dirdiff-test--prompts)))))
+        (clrhash emrs-dirdiff--marks)
+        (emrs-dirdiff-test--goto "only-a.txt")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-copy-a-to-b)
+          (should (string-prefix-p warned (car emrs-dirdiff-test--prompts))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should (file-exists-p (concat b "/only-a.txt")))
+        (emrs-dirdiff-test--goto "changed.txt")
+        (emrs-dirdiff-test--answering t nil
+          (emrs-dirdiff-delete)
+          (should (string-prefix-p warned (car emrs-dirdiff-test--prompts))))
+        (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+        (should-not (file-exists-p (concat a "/changed.txt")))))))
+
+(ert-deftest emrs-dirdiff-test-other-root-swap ()
+  "After x the warning names the side the other directory is on now."
+  (emrs-dirdiff-test--with-fixture (root _a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (emrs-dirdiff-test--compare-again buffer #'emrs-dirdiff-swap)
+    (let ((header (emrs-dirdiff-test--whole-header buffer)))
+      (should (string-search "\nA is another directory than when" header))
+      (should-not (string-search "B is another" header)))
+    (emrs-dirdiff-test--put-back root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should-not (string-search "another directory"
+                               (emrs-dirdiff-test--whole-header buffer)))))
+
+(ert-deftest emrs-dirdiff-test-other-root-reopened ()
+  "Opening the pair again remembers the roots anew."
+  (emrs-dirdiff-test--with-fixture (root a b buffer)
+    (emrs-dirdiff-test--replace root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should (string-search "another directory"
+                           (emrs-dirdiff-test--whole-header buffer)))
+    (should (eq (emrs-dirdiff--open a b) buffer))
+    (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+    (should-not (string-search "another directory"
+                               (emrs-dirdiff-test--whole-header buffer)))
+    ;; The new directory is the remembered one now.
+    (emrs-dirdiff-test--put-back root b)
+    (emrs-dirdiff-test--compare-again buffer)
+    (should (string-search emrs-dirdiff-test--other-b
+                           (emrs-dirdiff-test--whole-header buffer)))))
+
+(ert-deftest emrs-dirdiff-test-other-root-ordinary ()
+  "No warning for the same roots, a swap or a root that is missing."
+  (emrs-dirdiff-test--with-fixture (root _a b buffer)
+    (let ((quiet (lambda ()
+                   (should-not (string-search
+                                "another directory"
+                                (emrs-dirdiff-test--whole-header buffer)))
+                   (with-current-buffer buffer
+                     (emrs-dirdiff-test--goto "changed.txt")
+                     (emrs-dirdiff-test--answering nil ?a
+                       (emrs-dirdiff-delete)
+                       (should (string-prefix-p
+                                "Delete " (car emrs-dirdiff-test--prompts))))))))
+      (emrs-dirdiff-test--compare-again buffer)
+      (funcall quiet)
+      (emrs-dirdiff-test--compare-again buffer #'emrs-dirdiff-swap)
+      (funcall quiet)
+      (rename-file b (concat root "/aside"))
+      (with-current-buffer buffer
+        (emrs-dirdiff-rescan))
+      (emrs-dirdiff-test--wait-done buffer)
+      (should-not (string-search "another directory"
+                                 (emrs-dirdiff-test--whole-header buffer)))
+      (rename-file (concat root "/aside") b)
+      (emrs-dirdiff-test--compare-again buffer)
+      (funcall quiet))))
+
+(ert-deftest emrs-dirdiff-test-other-root-none-at-open ()
+  "A root without an identity at the opening gets the first one found."
+  (let* ((root (make-temp-file "emrs-dirdiff-fx" t))
+         (dirs (emrs-dirdiff-test--fixture root))
+         (buffer nil))
+    (unwind-protect
+        (progn
+          ;; As if B could not be read just then.
+          (cl-letf* ((real (symbol-function 'emrs-dirdiff--root-id))
+                     ((symbol-function 'emrs-dirdiff--root-id)
+                      (lambda (side) (and (eq side 'a) (funcall real side)))))
+            (setq buffer (emrs-dirdiff--open (car dirs) (cdr dirs))))
+          (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+          (emrs-dirdiff-test--compare-again buffer)
+          (should-not (string-search "another directory"
+                                     (emrs-dirdiff-test--whole-header buffer)))
+          (emrs-dirdiff-test--replace root (cdr dirs))
+          (emrs-dirdiff-test--compare-again buffer)
+          (should (string-search emrs-dirdiff-test--other-b
+                                 (emrs-dirdiff-test--whole-header buffer))))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-directory root t))))
+
 (defun emrs-dirdiff-test--root ()
   "Return the repository root, the directory above tests/ holding Cargo.toml."
   (file-name-as-directory
@@ -3137,6 +3659,275 @@ the header claim a complete result; only `g' does."
       (with-temp-buffer
         (let ((transient--original-buffer buffer))
           (should (equal (emrs-dirdiff-menu--ignore-files) "ignore files [off]")))))))
+
+;;;; A copy over a file keeps its `user.' attributes (ADR 0005)
+
+;; Python sets and reads them: Emacs cannot, and setfattr is often missing.
+
+(defun emrs-dirdiff-test--python (code &rest args)
+  "Run the Python CODE with ARGS; return (STATUS . OUTPUT)."
+  (with-temp-buffer
+    (let ((status (apply #'call-process "python3" nil t nil "-I" "-c" code args)))
+      (cons status (buffer-string)))))
+
+(defun emrs-dirdiff-test--need-attributes ()
+  "Skip unless `user.' attributes can be set and read here."
+  (unless (eq system-type 'gnu/linux)
+    (ert-skip "Attributes are kept on Linux only"))
+  (unless (executable-find "python3")
+    (ert-skip "No python3 to set extended attributes"))
+  (let ((file (make-temp-file "emrs-dirdiff-xattr")))
+    (unwind-protect
+        (pcase-let ((`(,status . ,output)
+                     (emrs-dirdiff-test--python
+                      "import os, sys; os.setxattr(sys.argv[1], 'user.probe', b'1')" file)))
+          (unless (eql status 0)
+            (ert-skip (format "No user.* attributes in %s: %s"
+                              temporary-file-directory output))))
+      (delete-file file))))
+
+(defun emrs-dirdiff-test--set-attribute (file name value)
+  "Set the extended attribute NAME of FILE to VALUE."
+  (should (equal (emrs-dirdiff-test--python
+                  "import os, sys; os.setxattr(sys.argv[1], sys.argv[2], sys.argv[3].encode())"
+                  file name value)
+                 '(0 . ""))))
+
+(defun emrs-dirdiff-test--attributes (file)
+  "Return the `user.' attributes of FILE as sorted lines \"NAME=VALUE\"."
+  (pcase-let ((`(,status . ,output)
+               (emrs-dirdiff-test--python "\
+import os, sys
+for n in sorted(os.listxattr(sys.argv[1])):
+    if n.startswith('user.'): print(n + '=' + os.getxattr(sys.argv[1], n).decode())"
+                                          file)))
+    (should (eql status 0))
+    (split-string output "\n" t)))
+
+(defun emrs-dirdiff-test--mtime (file)
+  "The modification time of FILE."
+  (file-attribute-modification-time (file-attributes file)))
+
+(defmacro emrs-dirdiff-test--with-pair (vars setup &rest body)
+  "As `emrs-dirdiff-test--with-trees', with a changed file \"f\" in VARS.
+SETUP runs once the file is there on both sides; BODY runs in the buffer
+with point on it and the question answered yes."
+  (declare (indent 2))
+  (pcase-let ((`(,_ ,a ,b ,buffer) vars))
+    `(progn
+       (emrs-dirdiff-test--need-attributes)
+       (emrs-dirdiff-test--with-trees ,vars
+           (progn (emrs-dirdiff-test--put ,a "f" "new\n")
+                  (emrs-dirdiff-test--put ,b "f" "old, longer\n")
+                  ,setup)
+         (with-current-buffer ,buffer
+           (emrs-dirdiff-test--goto "f")
+           (emrs-dirdiff-test--answering t nil
+             ,@body))))))
+
+(defun emrs-dirdiff-test--copied-reporting (b regexp)
+  "Copy A → B and check the report, whose reason matches REGEXP.
+B is the root of side B, where \"f\" must have the new contents."
+  (emrs-dirdiff-copy-a-to-b)
+  (should-not emrs-dirdiff-test--warnings)
+  (should (string-match-p
+           (concat "\\`Copy A → B: 1 of 1 done; extended attributes not kept, f (.*"
+                   regexp ".*)\\'")
+           (car emrs-dirdiff-test--messages)))
+  (should (equal (emrs-dirdiff-test--read (concat b "/f")) "new\n"))
+  (should (equal (emrs-dirdiff-test--names b) '("f"))))
+
+(ert-deftest emrs-dirdiff-test-copy-keeps-attributes ()
+  "An overwritten file keeps its `user.' attributes and gets none of the source's."
+  (emrs-dirdiff-test--with-pair (_root a b buffer)
+      (progn (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "of the target")
+             (emrs-dirdiff-test--set-attribute (concat b "/f") "user.both" "target")
+             (emrs-dirdiff-test--set-attribute (concat a "/f") "user.both" "source")
+             (emrs-dirdiff-test--set-attribute (concat a "/f") "user.source" "x")
+             (set-file-modes (concat a "/f") #o640))
+    (princ (format "user.* attributes tested in %s\n" temporary-file-directory))
+    (let ((time (emrs-dirdiff-test--mtime (concat a "/f"))))
+      (emrs-dirdiff-copy-a-to-b)
+      (should (equal (car emrs-dirdiff-test--messages) "Copy A → B: 1 of 1 done"))
+      (should (equal (emrs-dirdiff-test--attributes (concat b "/f"))
+                     '("user.both=target" "user.kept=of the target")))
+      (should (equal (emrs-dirdiff-test--read (concat b "/f")) "new\n"))
+      (should (= (file-modes (concat b "/f")) #o640))
+      (should (equal (emrs-dirdiff-test--mtime (concat b "/f")) time))
+      (should (equal (emrs-dirdiff-test--names b) '("f"))))))
+
+(ert-deftest emrs-dirdiff-test-copy-keeps-attributes-read-only-source ()
+  "The attributes are kept when the copy is read-only, and so is its mode."
+  (emrs-dirdiff-test--with-pair (_root a b buffer)
+      (progn (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "1")
+             (set-file-modes (concat a "/f") #o444))
+    (let ((time (emrs-dirdiff-test--mtime (concat a "/f"))))
+      (emrs-dirdiff-copy-a-to-b)
+      (should (equal (car emrs-dirdiff-test--messages) "Copy A → B: 1 of 1 done"))
+      (should (equal (emrs-dirdiff-test--attributes (concat b "/f")) '("user.kept=1")))
+      (should (= (file-modes (concat b "/f")) #o444))
+      (should (equal (emrs-dirdiff-test--mtime (concat b "/f")) time)))))
+
+(ert-deftest emrs-dirdiff-test-copy-without-attributes-is-quiet ()
+  "No message without attributes, and no module call for a new file."
+  (emrs-dirdiff-test--with-pair (_root a b buffer)
+      (emrs-dirdiff-test--put a "g" "g\n")
+    (puthash "f" t emrs-dirdiff--marks)
+    (puthash "g" t emrs-dirdiff--marks)
+    (let ((call (symbol-function 'emrs-call-sync))
+          (requests nil))
+      (cl-letf (((symbol-function 'emrs-call-sync)
+                 (lambda (instance request &rest args)
+                   (push (car request) requests)
+                   (apply call instance request args))))
+        (emrs-dirdiff-copy-a-to-b))
+      (should (equal requests '(:keep-attributes))))
+    (should (equal (car emrs-dirdiff-test--messages) "Copy A → B: 2 of 2 done"))))
+
+(ert-deftest emrs-dirdiff-test-copy-reports-unreadable-attributes ()
+  "Attributes of an unreadable target are reported; the copy goes through."
+  (skip-unless (not (zerop (user-uid))))
+  (emrs-dirdiff-test--with-pair (_root _a b buffer)
+      (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "1")
+    ;; After the comparison, which has to read it.
+    (set-file-modes (concat b "/f") #o200)
+    (emrs-dirdiff-test--copied-reporting b "user\\.kept: Permission denied")))
+
+(ert-deftest emrs-dirdiff-test-copy-reports-failing-module ()
+  "A module that does not answer, or is older, does not stop the copy."
+  (dolist (case (list (cons (lambda (_call _instance _request &rest _)
+                              (signal 'emrs-error
+                                      '(timeout "No reply within the timeout" nil)))
+                            "No reply within the timeout")
+                      ;; As a module that does not know the request answers.
+                      (cons (lambda (call instance request &rest args)
+                              (apply call instance (cons :no-such-request (cdr request)) args))
+                            "the module is older than this package; rebuild it")))
+    (emrs-dirdiff-test--with-pair (_root _a b buffer)
+        (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "1")
+      (let ((call (symbol-function 'emrs-call-sync)))
+        (cl-letf (((symbol-function 'emrs-call-sync)
+                   (lambda (&rest args) (apply (car case) call args))))
+          (emrs-dirdiff-test--copied-reporting b (concat "\\(?:" (cdr case) "\\)")))))))
+
+(defmacro emrs-dirdiff-test--copying-five (calls answer &rest body)
+  "Copy five changed files with `emrs-call-sync' replaced by ANSWER.
+ANSWER is called with the real function, the number of the call and the
+arguments.  CALLS counts the calls.  BODY runs after the copy."
+  (declare (indent 2))
+  `(progn
+     (skip-unless (eq system-type 'gnu/linux))
+     (emrs-dirdiff-test--with-trees (_root a b buffer)
+         (dolist (name '("f1" "f2" "f3" "f4" "f5"))
+           (emrs-dirdiff-test--put a name "new\n")
+           (emrs-dirdiff-test--put b name "old, longer\n"))
+       (with-current-buffer buffer
+         (let ((call (symbol-function 'emrs-call-sync))
+               (,calls 0))
+           (cl-letf (((symbol-function 'emrs-call-sync)
+                      (lambda (&rest args)
+                        (apply ,answer call (cl-incf ,calls) args))))
+             (dolist (name '("f1" "f2" "f3" "f4" "f5"))
+               (puthash name t emrs-dirdiff--marks))
+             (emrs-dirdiff-test--answering t nil
+               (emrs-dirdiff-copy-a-to-b)
+               ,@body)))))))
+
+(defun emrs-dirdiff-test--fail (message)
+  "Signal the error of a module that answers with MESSAGE."
+  (signal 'emrs-error (list 'service message nil)))
+
+(ert-deftest emrs-dirdiff-test-copy-groups-attribute-failures ()
+  "Files are counted by reason, and only the first of them named."
+  (emrs-dirdiff-test--copying-five calls
+      (lambda (_call n &rest _)
+        (emrs-dirdiff-test--fail (if (= n 2) "other" "boom")))
+    (should (= calls 5))
+    (should (equal (car emrs-dirdiff-test--messages)
+                   (concat "Copy A → B: 5 of 5 done"
+                           "; extended attributes not kept for 4 files: f1, f3, f4, … (boom)"
+                           "; extended attributes not kept, f2 (other)")))))
+
+(ert-deftest emrs-dirdiff-test-copy-shortens-long-reasons ()
+  "A long reason is cut."
+  (emrs-dirdiff-test--copying-five calls
+      (lambda (&rest _) (emrs-dirdiff-test--fail (make-string 500 ?x)))
+    (should (equal (car emrs-dirdiff-test--messages)
+                   (concat "Copy A → B: 5 of 5 done"
+                           "; extended attributes not kept for 5 files: f1, f2, f3, … ("
+                           (make-string 99 ?x) "…)")))))
+
+(ert-deftest emrs-dirdiff-test-copy-asks-a-silent-module-once ()
+  "After a timeout the module is not asked again during the action."
+  (emrs-dirdiff-test--copying-five calls
+      (lambda (&rest _)
+        (signal 'emrs-error '(timeout "No reply within the timeout" nil)))
+    (should (= calls 1))
+    (should (equal (car emrs-dirdiff-test--messages)
+                   (concat "Copy A → B: 5 of 5 done"
+                           "; extended attributes not kept for 5 files: f1, f2, f3, … "
+                           "(No reply within the timeout)")))
+    ;; The next action asks again.
+    (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+    (emrs-dirdiff-test--put a "f1" "newer, much longer\n")
+    (emrs-dirdiff-rescan)
+    (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+    (emrs-dirdiff-test--goto "f1")
+    (emrs-dirdiff-copy-a-to-b)
+    (should (= calls 2))))
+
+(ert-deftest emrs-dirdiff-test-copy-asks-an-old-module-once ()
+  "A module that does not know the request is asked once per action."
+  (emrs-dirdiff-test--copying-five calls
+      (lambda (call _n instance request &rest args)
+        (apply call instance (cons :no-such-request (cdr request)) args))
+    (should (= calls 1))
+    (should (equal (car emrs-dirdiff-test--messages)
+                   (concat "Copy A → B: 5 of 5 done"
+                           "; extended attributes not kept for 5 files: f1, f2, f3, … "
+                           "(the module is older than this package; rebuild it)")))))
+
+(ert-deftest emrs-dirdiff-test-copy-restores-mode-after-failed-call ()
+  "A call that ends while the module has the copy writable leaves no such mode."
+  (emrs-dirdiff-test--with-pair (_root a b buffer)
+      (set-file-modes (concat a "/f") #o444)
+    (cl-letf (((symbol-function 'emrs-call-sync)
+               (lambda (_instance request &rest _)
+                 (set-file-modes (decode-coding-string (plist-get (cdr request) :to) 'utf-8)
+                                 #o600)
+                 (signal 'emrs-error '(timeout "No reply within the timeout" nil)))))
+      (emrs-dirdiff-test--copied-reporting b "No reply"))
+    (should (= (file-modes (concat b "/f")) #o444))))
+
+(ert-deftest emrs-dirdiff-test-copy-quit-while-keeping-attributes ()
+  "C-g while the attributes are set leaves the target, and no unfinished copy."
+  (emrs-dirdiff-test--with-pair (_root _a b buffer)
+      (emrs-dirdiff-test--set-attribute (concat b "/f") "user.kept" "1")
+    (let ((quitted nil))
+      (cl-letf (((symbol-function 'emrs-call-sync)
+                 (lambda (&rest _) (signal 'quit nil))))
+        (condition-case nil
+            (emrs-dirdiff-copy-a-to-b)
+          (quit (setq quitted t))))
+      (should quitted)
+      (should (member "Copy A → B interrupted: 0 of 1 done" emrs-dirdiff-test--messages)))
+    (should (equal (emrs-dirdiff-test--read (concat b "/f")) "old, longer\n"))
+    (should (equal (emrs-dirdiff-test--attributes (concat b "/f")) '("user.kept=1")))
+    (should (equal (emrs-dirdiff-test--names b) '("f")))))
+
+(ert-deftest emrs-dirdiff-test-keep-attributes-name-not-utf-8 ()
+  "The module gets the file names byte for byte."
+  (emrs-dirdiff-test--need-attributes)
+  (let ((bad (string-to-multibyte "\xe4\xf6")))
+    (emrs-dirdiff-test--with-trees (_root a b buffer)
+        (progn (emrs-dirdiff-test--put a (concat "old" bad) "x")
+               (emrs-dirdiff-test--put b (concat "new" bad) "x"))
+      (emrs-dirdiff-test--set-attribute (concat a "/old" bad) "user.kept" "1")
+      (with-current-buffer buffer
+        (should-not (emrs-dirdiff--keep-attributes (concat a "/old" bad)
+                                                   (concat b "/new" bad))))
+      (should (equal (emrs-dirdiff-test--attributes (concat b "/new" bad))
+                     '("user.kept=1"))))))
 
 (provide 'emrs-dirdiff-tests)
 ;;; emrs-dirdiff-tests.el ends here
