@@ -34,6 +34,10 @@ finishes the last unit emits `done` and completes the parent in turn, so
 no barrier is needed. Completing the root sends the summary and ends the
 stream.
 
+The side of an item (`session::Side`: size, modification time and, for a
+link, its target as `Option<Box<str>>`, so a file costs no allocation) is
+what Elisp checks the entry against before an action.
+
 Identical entries are not sent but stored per directory (`Store`) under a
 mutex. The store write is checked against the stop flag under the lock, so
 a stopped comparison cannot write into a store cleared for its successor.

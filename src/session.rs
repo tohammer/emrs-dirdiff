@@ -74,16 +74,22 @@ pub mod status {
     pub const SAME: &str = "same";
 }
 
-/// Size and modification time of one side of an entry: `(:size N :mtime F)`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+/// One side of an entry: `(:size N :mtime F)`, for a symbolic link also
+/// `:target S`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Side {
     pub size: u64,
     pub mtime: f64,
+    /// Target of a link, `None` for other kinds; lossy where not UTF-8.
+    /// Boxed: two words per side, no allocation for a file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<Box<str>>,
 }
 
 impl From<&Meta> for Side {
     fn from(m: &Meta) -> Side {
-        Side { size: m.size, mtime: m.mtime }
+        let target = m.link_target.as_ref().map(|t| t.to_string_lossy().into());
+        Side { size: m.size, mtime: m.mtime, target }
     }
 }
 
@@ -404,7 +410,7 @@ fn submit(
                 let mut item = match task {
                     Task::Listing => {
                         owner.report.store(false, Ordering::Release);
-                        Item::entry(&rel, Some(Kind::Dir), status::ERROR, owner.a, owner.b)
+                        Item::entry(&rel, Some(Kind::Dir), status::ERROR, owner.a.clone(), owner.b.clone())
                     }
                     Task::Entry(kind) => Item::entry(&rel, kind, status::ERROR, None, None),
                 };
@@ -431,13 +437,13 @@ fn dir_task(job: &Arc<Job>, node: &Arc<DirNode>, dir_a: &Path, dir_b: &Path, rul
     }
     if let Some(message) = level.error_a.or(level.error_b) {
         node.report.store(false, Ordering::Release);
-        let mut item = Item::entry(&node.rel, Some(Kind::Dir), status::ERROR, node.a, node.b);
+        let mut item = Item::entry(&node.rel, Some(Kind::Dir), status::ERROR, node.a.clone(), node.b.clone());
         item.message = Some(message);
         job.emit(item);
         return true;
     }
     if let Some(message) = level.partial_a.or(level.partial_b) {
-        let mut item = Item::entry(&node.rel, Some(Kind::Dir), status::ERROR, node.a, node.b);
+        let mut item = Item::entry(&node.rel, Some(Kind::Dir), status::ERROR, node.a.clone(), node.b.clone());
         item.message = Some(format!("some entries could not be read: {message}"));
         job.emit(item);
     }

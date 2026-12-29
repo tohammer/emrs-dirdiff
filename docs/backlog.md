@@ -94,8 +94,6 @@ while fixing.
   empty mount point is compared as an empty root.
 - **After a stop, a directory in which nothing was received has no row;**
   only the header says that the result is incomplete.
-- **A link retargeted within the same second to a target of equal length**
-  is not noticed before an action. Option: send the targets in the item.
 - **Overwriting loses `user.*` extended attributes** of the target, and its
   owner where the system does not allow keeping it (ADR 0005).
 

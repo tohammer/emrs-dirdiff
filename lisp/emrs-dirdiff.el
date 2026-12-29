@@ -1951,16 +1951,31 @@ both sides."
         ("kind" (if (eq side 'a) kind (list 'not kind)))
         (_ kind)))))
 
+(defun emrs-dirdiff--target-matches-p (disk sent)
+  "Non-nil when the link target DISK is the one the module SENT.
+DISK is as Emacs read it.  The module reads it as UTF-8 and sends U+FFFD
+for what is not, so targets that differ only there are taken as equal."
+  (let ((coding (or file-name-coding-system default-file-name-coding-system 'utf-8)))
+    (and (stringp disk)
+         ;; SENT as Emacs would read it, which may compose characters.
+         (or (equal disk (decode-coding-string (encode-coding-string sent 'utf-8) coding))
+             ;; DISK as the module would read it.
+             (equal (emrs-dirdiff--lossy
+                     (decode-coding-string (encode-coding-string disk coding) 'utf-8))
+                    (emrs-dirdiff--lossy sent))))))
+
 (defun emrs-dirdiff--meta-matches-p (disk meta)
-  "Non-nil when DISK has the size and time in META; for a directory the time.
-META is the side plist (:size :mtime) of the stream item; times are
-compared to the second.  A link that was given another target is a new
-link, so its time tells."
+  "Non-nil when DISK is what META says; for a directory the time only.
+META is the side plist (:size :mtime) of the stream item, for a link with
+:target; times are compared to the second.  The target tells a link that
+was retargeted within that second; older modules do not send it."
   (and (numberp (plist-get meta :size))
        (numberp (plist-get meta :mtime))
        ;; The module gives directories the size 0.
        (= (if (equal (car disk) "dir") 0 (nth 1 disk)) (plist-get meta :size))
-       (= (nth 2 disk) (floor (plist-get meta :mtime)))))
+       (= (nth 2 disk) (floor (plist-get meta :mtime)))
+       (let ((target (plist-get meta :target)))
+         (or (not target) (emrs-dirdiff--target-matches-p (nth 3 disk) target)))))
 
 (defun emrs-dirdiff--side-matches-p (path side item)
   "Non-nil when PATH on SIDE is on disk what ITEM says it was."
@@ -2057,7 +2072,7 @@ not send one, and do not count the files they skip."
           (setq changed t))))
     (list files skipped changed)))
 
-(defconst emrs-dirdiff--not-utf-8 "[\ufffd\x3fff80-\x3fffff]+"
+(defconst emrs-dirdiff--not-utf-8 "[\ufffd\x110000-\x3fff7f\x3fff80-\x3fffff]+"
   "Matches bytes of a file name that are not UTF-8, and what replaces them.
 The module sends U+FFFD for them; Emacs has a character for each byte.")
 
@@ -2084,7 +2099,8 @@ Each is looked up by name among the items and the identical entries."
            (pcase-let ((`(,_ ,type ,size ,mtime) entry))
              (and (not (memq type '(t unreadable)))
                   (emrs-dirdiff--meta-matches-p
-                   (list "file" size (floor (float-time mtime))) (plist-get item meta)))))
+                   (list "file" size (floor (float-time mtime)) (and (stringp type) type))
+                   (plist-get item meta)))))
          ;; Items with a name that is not UTF-8 fit one entry each: more
          ;; entries than items means that some are not known.
          (item-of (path entry)

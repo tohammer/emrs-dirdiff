@@ -306,13 +306,14 @@ is overwritten, replaced or deleted, else `y-or-n-p`.
 Before each operation the entry is checked on disk against the
 comparison: the same kind on each side involved and, for files, links
 and kind differences, the same size and modification time (to the
-second). What is deleted must also be as it was when the question was
-asked, with everything in it. Every directory between the root and the
-entry must be a real directory, not a symbolic link, so an operation
-never reaches outside the roots. The roots must still be the directories
-of the last comparison of everything. Before an entry present on one side
-is deleted, the other side must be there without it. An entry that fails is
-skipped and reported with the reason; `g` brings the view up to date.
+second), and for a symbolic link the same target. What is deleted must
+also be as it was when the question was asked, with everything in it.
+Every directory between the root and the entry must be a real directory,
+not a symbolic link, so an operation never reaches outside the roots.
+The roots must still be the directories of the last comparison of
+everything. Before an entry present on one side is deleted, the other
+side must be there without it. An entry that fails is skipped and
+reported with the reason; `g` brings the view up to date.
 Relative paths are appended to the roots as they are, so an entry named `~`
 is not the home directory.
 

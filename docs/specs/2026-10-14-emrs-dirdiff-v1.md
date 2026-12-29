@@ -127,7 +127,7 @@ Stream items are plists. Keys whose value would be `nil` are left out, so
  :kind "file"                 ; a string: "file", "dir", "link", "other"
  :status "changed"            ; a string: "changed", "only-a", "only-b", "kind", "error", "done"
  :a (:size 4100 :mtime 1760400000.0)   ; left out when absent
- :b (:size 4300 :mtime 1760403600.0)
+ :b (:size 4300 :mtime 1760403600.0)   ; a symbolic link has :target "…" too, also in `:same` answers
  :lines (12 4)                ; a list (ADDED REMOVED), for changed text files; left out otherwise
  :files 5                     ; for a directory present on one side: every entry below it that is not a directory, also ignored and hidden ones and those in .git
  :skipped 3                   ; for the same: those of :files that a comparison skips (ignored, hidden with :hidden nil, in .git); left out when 0
@@ -136,6 +136,9 @@ Stream items are plists. Keys whose value would be `nil` are left out, so
  :same 37                     ; for done: identical files below this directory
  :message "Permission denied") ; for error
 ```
+
+`:target` is the target of a symbolic link as it stands in the link, with
+U+FFFD for what is not UTF-8; other kinds have none.
 
 `:kind` and `:status` are strings because emrs encodes a Rust enum value
 as a one-element list such as `(:changed)`. For status `"kind"`, `:kind`
@@ -341,14 +344,16 @@ An action works only on what the comparison showed (ADR 0002):
   `C-g`, leaves its target as it was (ADR 0005).
 - Before each operation, the entry on disk is checked against the
   comparison: same kind on each side involved, and for files, links and
-  kind differences the same size and modification time. What is deleted
-  must be as it was when the question was asked, a directory with
-  everything in it. Every component of the target's parent
-  directory must be a real directory inside the root, not a symbolic
-  link, and each root the same directory as at the last full comparison
-  (not an empty mount point). A one-sided entry is deleted only when the
-  other root is there and the entry is absent in it. An entry that fails a
-  check is skipped and reported with the reason.
+  kind differences the same size and modification time, for a link also
+  the same target (targets that differ only in what is not UTF-8 count
+  as the same). What is deleted must be as it was when the question was
+  asked, a directory with everything in it. Every component of the
+  target's parent directory must be a real directory inside the root,
+  not a symbolic link, and each root the same directory as at the last
+  full comparison (not an empty mount point). A one-sided entry is
+  deleted only when the other root is there and the entry is absent in
+  it. An entry that fails a check is skipped and reported with the
+  reason.
 - A directory that was read only in part, or holds an entry that could not
   be compared, is not deleted: what is unknown on one side may be the only
   copy on the other.

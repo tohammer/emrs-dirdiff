@@ -2117,6 +2117,111 @@ nothing is left in it."
                                  (car emrs-dirdiff-test--messages)))))
       (should (equal (file-symlink-p (concat b "/l")) "precious")))))
 
+;; Retargeted within the same second to a target of equal length: size and
+;; time to the second are what they were, only the target tells.
+
+(defun emrs-dirdiff-test--link (target dir rel)
+  "Make REL in DIR a link to TARGET with a fixed time."
+  (let ((file (concat dir "/" rel)))
+    (make-directory (file-name-directory file) t)
+    (make-symbolic-link target file t)
+    (set-file-times file 1600000000 'nofollow)
+    (should (= (floor (float-time (file-attribute-modification-time
+                                   (file-attributes file))))
+               1600000000))))
+
+(defun emrs-dirdiff-test--refused-p (command path)
+  "Run COMMAND on PATH; non-nil when it was skipped as changed."
+  (emrs-dirdiff-test--goto path)
+  (emrs-dirdiff-test--answering t ?b
+    (funcall command)
+    (and (string-search (format "skipped, %s (changed since the comparison)" path)
+                        (car emrs-dirdiff-test--messages))
+         t)))
+
+(ert-deftest emrs-dirdiff-test-link-retargeted-same-second ()
+  "A link with another target of the same length and time is not acted on."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--link "one" a "differs")
+        (emrs-dirdiff-test--link "three" b "differs")
+        (emrs-dirdiff-test--link "one" b "only")
+        (emrs-dirdiff-test--link "one" b "kind")
+        (emrs-dirdiff-test--put a "kind" "file")
+        (emrs-dirdiff-test--link "one" a "same")
+        (emrs-dirdiff-test--link "one" b "same"))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (should (emrs-dirdiff-test--wait
+               (lambda () (eq (car (gethash "" emrs-dirdiff--same)) 'done))))
+      (emrs-dirdiff--redraw)
+      (dolist (path '("differs" "only" "kind" "same"))
+        (emrs-dirdiff-test--link (if (equal path "differs") "eerht" "two") b path))
+      (dolist (path '("differs" "kind"))
+        (should (emrs-dirdiff-test--refused-p #'emrs-dirdiff-copy-a-to-b path))
+        (should (emrs-dirdiff-test--refused-p #'emrs-dirdiff-delete path)))
+      (dolist (path '("only" "same"))
+        (should (emrs-dirdiff-test--refused-p #'emrs-dirdiff-delete path)))
+      (should (equal (file-symlink-p (concat b "/differs")) "eerht"))
+      (dolist (path '("only" "kind" "same"))
+        (should (equal (file-symlink-p (concat b "/" path)) "two"))))))
+
+(ert-deftest emrs-dirdiff-test-link-retargeted-in-directory ()
+  "The question about a directory says that a link in it was retargeted."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--link "one" a "d/differs")
+        (emrs-dirdiff-test--link "three" b "d/differs")
+        (emrs-dirdiff-test--link "one" a "e/same")
+        (emrs-dirdiff-test--link "one" b "e/same"))
+    (with-current-buffer buffer
+      (emrs-dirdiff-toggle-same)
+      (emrs-dirdiff--redraw)
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?b) "  d (B)"))
+      (emrs-dirdiff-test--link "eerht" b "d/differs")
+      (emrs-dirdiff-test--link "two" b "e/same")
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?b)
+                     "  d (B; changed since the comparison)"))
+      (should (equal (emrs-dirdiff-test--delete-row "e" ?b)
+                     "  e (B; identical; changed since the comparison)")))))
+
+(ert-deftest emrs-dirdiff-test-link-target-not-utf-8 ()
+  "A link with a target that is not UTF-8 has not changed by that."
+  (skip-unless (memq system-type '(gnu/linux berkeley-unix)))
+  ;; The last one is beyond Unicode, which Emacs reads as one character.
+  (dolist (bytes '("x\377y" "x\355\240\200y" "x\364\220\200\200y" "x\342\202"))
+    (let ((target (decode-coding-string bytes 'utf-8-unix)))
+      (emrs-dirdiff-test--with-trees (_root a b buffer)
+          (progn
+            (emrs-dirdiff-test--link target b "only")
+            (emrs-dirdiff-test--link target a "d/same")
+            (emrs-dirdiff-test--link target b "d/same"))
+        (with-current-buffer buffer
+          (emrs-dirdiff-toggle-same)
+          (emrs-dirdiff--redraw)
+          (should (equal (emrs-dirdiff-test--delete-row "d" ?b) "  d (B; identical)"))
+          (should-not (emrs-dirdiff-test--refused-p #'emrs-dirdiff-delete "only"))
+          (should-not (file-attributes (concat b "/only"))))))))
+
+(ert-deftest emrs-dirdiff-test-link-target-sent ()
+  "Items carry the target of a link; an item without one is taken as before."
+  (emrs-dirdiff-test--with-trees (_root a b buffer)
+      (progn
+        (emrs-dirdiff-test--link "one" b "l")
+        (emrs-dirdiff-test--put a "f" "x"))
+    (with-current-buffer buffer
+      (should (equal (plist-get (plist-get (gethash "l" emrs-dirdiff--items) :b) :target)
+                     "one"))
+      (should-not (plist-member (plist-get (gethash "f" emrs-dirdiff--items) :a) :target))
+      ;; As a module built before targets were sent has it.
+      (let ((item (gethash "l" emrs-dirdiff--items)))
+        (puthash "l" (plist-put (copy-sequence item) :b
+                                (list :size (plist-get (plist-get item :b) :size)
+                                      :mtime (plist-get (plist-get item :b) :mtime)))
+                 emrs-dirdiff--items))
+      (should-not (emrs-dirdiff-test--refused-p #'emrs-dirdiff-delete "l"))
+      (should-not (file-attributes (concat b "/l"))))))
+
 ;;;; Entries of which one side is not known
 
 (defun emrs-dirdiff-test--delete-skipped-p (path)

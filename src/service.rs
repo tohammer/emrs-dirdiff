@@ -205,11 +205,13 @@ mod tests {
         }
     }
 
-    use crate::session::Item;
+    use crate::session::{Item, Side};
     use emrs::StreamEnd;
     use emrs::testing::StreamResult;
     use std::collections::HashMap;
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::time::{Duration, Instant};
 
@@ -313,9 +315,9 @@ mod tests {
         let changed = &items["changed.txt"];
         assert_eq!((changed.kind, changed.status), (Some("file"), Some("changed")));
         assert_eq!(changed.lines, Some((2, 1)));
-        assert_eq!(changed.a.map(|s| s.size), Some(6));
-        assert_eq!(changed.b.map(|s| s.size), Some(8));
-        assert!(changed.a.unwrap().mtime > 1.0e9);
+        assert_eq!(changed.a.as_ref().map(|s| s.size), Some(6));
+        assert_eq!(changed.b.as_ref().map(|s| s.size), Some(8));
+        assert!(changed.a.as_ref().unwrap().mtime > 1.0e9);
 
         let only_a = &items["only_a.txt"];
         assert_eq!((only_a.kind, only_a.status), (Some("file"), Some("only-a")));
@@ -347,6 +349,46 @@ mod tests {
     }
 
     #[test]
+    fn links_are_sent_with_their_targets() {
+        let t = Trees::new();
+        symlink("one", t.a.join("diff")).unwrap();
+        symlink("three", t.b.join("diff")).unwrap();
+        for d in [&t.a, &t.b] {
+            symlink("there", d.join("same_link")).unwrap();
+        }
+        symlink("lone", t.a.join("only_a")).unwrap();
+        symlink("lone_b", t.b.join("only_b")).unwrap();
+        symlink("to", t.a.join("kind_a")).unwrap();
+        put(&t.b, "kind_a", "file");
+        put(&t.a, "kind_b", "file");
+        symlink("to_b", t.b.join("kind_b")).unwrap();
+        let bytes = OsStr::from_bytes(b"x\xffy");
+        // Not every file system takes such a target.
+        let lossy = symlink(bytes, t.a.join("bytes")).is_ok();
+        put(&t.a, "file", "1");
+        put(&t.b, "file", "22");
+
+        let mut host = t.host();
+        let (items, _) = split(host.call_stream::<Item>(compare("")).unwrap());
+        let targets = |item: &Item| {
+            let of = |side: &Option<Side>| side.as_ref().and_then(|s| s.target.as_deref().map(str::to_owned));
+            (of(&item.a), of(&item.b))
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(targets(&items["diff"]), (some("one"), some("three")));
+        assert_eq!(targets(&items["only_a"]), (some("lone"), None));
+        assert_eq!(targets(&items["only_b"]), (None, some("lone_b")));
+        assert_eq!(targets(&items["kind_a"]), (some("to"), None));
+        assert_eq!(targets(&items["kind_b"]), (None, some("to_b")));
+        assert_eq!(targets(&items["file"]), (None, None));
+        if lossy {
+            assert_eq!(targets(&items["bytes"]), (some("x\u{fffd}y"), None));
+        }
+        let same_link = host.call::<Vec<Item>>(same("")).unwrap();
+        assert_eq!(targets(&same_link[0]), (some("there"), some("there")));
+    }
+
+    #[test]
     fn same_lists_the_identical_entries_of_a_directory_sorted() {
         let t = fixture();
         both(&t, "a_first", "1");
@@ -358,7 +400,7 @@ mod tests {
         assert_eq!(paths(&root), ["a_first", "link_same", "same.txt"]);
         let s = &root[2];
         assert_eq!((s.kind, s.status), (Some("file"), Some("same")));
-        assert_eq!(s.a.map(|m| m.size), Some(5));
+        assert_eq!(s.a.as_ref().map(|m| m.size), Some(5));
         assert!(s.b.is_some());
         assert_eq!(root[1].kind, Some("link"));
         assert_eq!(paths(&host.call::<Vec<Item>>(same("sub")).unwrap()), ["sub/same2"]);
@@ -739,10 +781,10 @@ mod tests {
         assert_eq!(item.status, Some("error"), "{broken}: {item:?}");
         let message = item.message.as_deref().unwrap();
         assert!(message.starts_with(&format!("cannot tell whether it is in {}: ", broken.to_uppercase())), "{message}");
-        let (unknown, other) = if broken == "a" { (item.a, item.b) } else { (item.b, item.a) };
+        let (unknown, other) = if broken == "a" { (&item.a, &item.b) } else { (&item.b, &item.a) };
         assert_eq!((unknown.is_some(), other.is_some()), (false, listed), "{broken}: {item:?}");
         // An error of kind "dir" is a directory on both sides for Elisp.
-        let dir = other.is_some_and(|s| s.size == 0);
+        let dir = other.as_ref().is_some_and(|s| s.size == 0);
         assert_eq!(item.kind, if listed && !dir { Some("file") } else { None }, "{broken}: {item:?}");
     }
 

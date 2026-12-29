@@ -174,13 +174,15 @@ replaced or deleted.
 Paths are joined to the roots by concatenation (`emrs-dirdiff--file`),
 never `expand-file-name`, which turns a top-level `~` into the home
 directory. Before each operation `emrs-dirdiff--op-problem` checks the
-entry on disk with `file-attributes` (which does not follow links) against
-the item, `emrs-dirdiff--parents` that every directory down to the entry is
-a real one, and `emrs-dirdiff--root-there-p` that the roots have the file
-identifiers recorded when the last full comparison started (`--root-ids`).
-For the deletion of a one-sided entry it checks the other side too: the
-root is there and the entry absent. An entry that fails is skipped and
-reported with the reason.
+entry on disk with `file-attributes` (which does not follow links)
+against the item (size, time to the second and, for a link, the
+`:target` of its side; see `emrs-dirdiff--target-matches-p`),
+`emrs-dirdiff--parents` that every directory down to the entry is a real
+one, and `emrs-dirdiff--root-there-p` that the roots have the file
+identifiers recorded when the last full comparison started
+(`--root-ids`). For the deletion of a one-sided entry it checks the
+other side too: the root is there and the entry absent. An entry that
+fails is skipped and reported with the reason.
 
 A `delete` and a `replace` carry `:seen`, what they delete as it is on disk
 when the question is asked (`emrs-dirdiff--seen`; for a directory a survey
