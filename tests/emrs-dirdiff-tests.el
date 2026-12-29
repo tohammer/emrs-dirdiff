@@ -1975,7 +1975,8 @@ nothing is left in it."
       ;; Stopped before `d' was finished, but after `d/sub'.
       (setq emrs-dirdiff--incomplete nil)
       (remhash "d" emrs-dirdiff--done)
-      (should (equal (emrs-dirdiff-test--delete-row "d" ?a) "  d (A)"))
+      (should (equal (emrs-dirdiff-test--delete-row "d" ?a)
+                     "  d (A; not fully compared)"))
       (puthash "d" 'open emrs-dirdiff--folds)
       (emrs-dirdiff--redraw)
       (should (equal (emrs-dirdiff-test--delete-row "d/sub" ?a) "  d/sub (A; identical)"))
@@ -2801,6 +2802,140 @@ the trash under their own names; copies in the making do not."
         (should (equal asked '("k")))
         (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
         (should (equal (emrs-dirdiff-test--tree-state b) before))))))
+
+;;;; Directories not compared to the end
+
+(defmacro emrs-dirdiff-test--with-unfinished (vars &rest body)
+  "Bind VARS (ROOT A B BUFFER) to trees for `emrs-dirdiff-test--cut-short'.
+BODY runs after a comparison of them that finished.  In `open' nothing
+differs, in `part' one file does; `done' is the same on both sides."
+  (declare (indent 1))
+  `(emrs-dirdiff-test--with-trees ,vars
+       (progn
+         (dolist (dir (list ,(nth 1 vars) ,(nth 2 vars)))
+           (dolist (name '("open/sub/s" "open/t" "part/sub/s" "done/s"))
+             (emrs-dirdiff-test--put dir name "same")))
+         (emrs-dirdiff-test--put ,(nth 1 vars) "part/c" "1")
+         (emrs-dirdiff-test--put ,(nth 2 vars) "part/c" "22"))
+     (with-current-buffer ,(nth 3 vars)
+       ,@body)))
+
+(defun emrs-dirdiff-test--cut-short (status)
+  "Compare everything again and end with STATUS before `open' and `part' do.
+The items are given here, so the result does not depend on timing."
+  (emrs-dirdiff--compare "")
+  (emrs-dirdiff--cancel-stream)
+  (dolist (item '((:path "done" :kind "dir" :status "done" :same 1)
+                  (:path "open/sub" :kind "dir" :status "done" :same 1)
+                  (:path "part/sub" :kind "dir" :status "done" :same 1)
+                  (:path "part/c" :kind "file" :status "changed"
+                         :a (:size 1 :mtime 1.0) :b (:size 2 :mtime 1.0))))
+    (emrs-dirdiff--model-add item))
+  (emrs-dirdiff--on-end status (and (eq status 'failed) '(:message "boom")))
+  (emrs-dirdiff--redraw))
+
+(defun emrs-dirdiff-test--row (path)
+  "Return the line of PATH without properties and trailing blanks, or nil."
+  (emrs-dirdiff--redraw)
+  (when-let* ((pos (gethash path emrs-dirdiff--line-index)))
+    (save-excursion
+      (goto-char pos)
+      (string-trim-right
+       (buffer-substring-no-properties (point) (line-end-position))))))
+
+(ert-deftest emrs-dirdiff-test-incomplete-rows ()
+  "After a stop or a failure no unfinished directory looks same or finished."
+  (emrs-dirdiff-test--with-unfinished (_root _a _b buffer)
+    (dolist (status '(cancelled failed))
+      (emrs-dirdiff-test--cut-short status)
+      (should (string-match-p "\\`\\?  ▸ open/ +incomplete\\'"
+                              (emrs-dirdiff-test--row "open")))
+      (goto-char (gethash "open" emrs-dirdiff--line-index))
+      (should (eq (get-text-property (point) 'face) 'emrs-dirdiff-incomplete))
+      (should (string-match-p "\\`M +▾ part/ +1 changed so far\\'"
+                              (emrs-dirdiff-test--row "part")))
+      ;; Finished ones are as before.
+      (should-not (emrs-dirdiff-test--row "done"))
+      (emrs-dirdiff-toggle-same)
+      (should (string-match-p "done/ +1 same\\'" (emrs-dirdiff-test--row "done")))
+      (emrs-dirdiff-toggle-same))))
+
+(ert-deftest emrs-dirdiff-test-incomplete-filters ()
+  "A name filter keeps an unfinished directory it matches; a status filter
+hides it, as it does errors."
+  (emrs-dirdiff-test--with-unfinished (_root _a _b buffer)
+    (emrs-dirdiff-test--cut-short 'cancelled)
+    (emrs-dirdiff-filter-name "ope")
+    (should (emrs-dirdiff-test--row "open"))
+    (should-not (emrs-dirdiff-test--row "part"))
+    (emrs-dirdiff-filter-name "")
+    (emrs-dirdiff-cycle-status-filter)
+    (should (emrs-dirdiff-test--row "part"))
+    (should-not (emrs-dirdiff-test--row "open"))))
+
+(ert-deftest emrs-dirdiff-test-incomplete-rescans ()
+  "A finished rescan of a directory or above it makes it finished; one
+inside it does not; a stopped one keeps what was there."
+  (emrs-dirdiff-test--with-unfinished (_root _a _b buffer)
+    (emrs-dirdiff-test--cut-short 'cancelled)
+    (cl-flet ((rescan (path)
+                (emrs-dirdiff--rescan-paths (list path))
+                (should (eq (emrs-dirdiff-test--wait-done buffer) 'done)))
+              (status (path) (emrs-dirdiff--status path)))
+      ;; Inside.
+      (dolist (path '("open/sub" "open/t"))
+        (rescan path)
+        (should (eq (status "open") 'incomplete)))
+      ;; A stopped one of the directory itself.
+      (emrs-dirdiff--rescan-paths '("open"))
+      (emrs-dirdiff-stop)
+      (should (eq (status "open") 'incomplete))
+      ;; The directory itself.
+      (rescan "open")
+      (should (eq (status "open") 'same))
+      (should (eq (status "part") 'changed))
+      (should (string-suffix-p "so far" (emrs-dirdiff-test--row "part")))
+      (rescan "part")
+      (should (string-suffix-p "1 changed" (emrs-dirdiff-test--row "part")))
+      ;; A stopped rescan after that keeps the finished results.
+      (emrs-dirdiff--rescan-paths '("open"))
+      (emrs-dirdiff-stop)
+      (should (eq (status "open") 'same))
+      ;; Everything, after a stop.
+      (emrs-dirdiff-test--cut-short 'cancelled)
+      (should (eq (status "open") 'incomplete))
+      (emrs-dirdiff-rescan)
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done))
+      (should (eq (status "open") 'same))
+      (should (string-suffix-p "1 changed" (emrs-dirdiff-test--row "part"))))))
+
+(ert-deftest emrs-dirdiff-test-question-not-fully-compared ()
+  "The question before deleting an unfinished directory says so; it can
+still be deleted."
+  (emrs-dirdiff-test--with-unfinished (_root a _b buffer)
+    (emrs-dirdiff-test--cut-short 'cancelled)
+    (cl-flet ((question ()
+                (emrs-dirdiff-test--answering nil ?a
+                  (emrs-dirdiff-delete)
+                  (split-string (car emrs-dirdiff-test--prompts) "\n"))))
+      (emrs-dirdiff-test--goto "open")
+      (let ((lines (question)))
+        (should (string-search ", 1 directory not fully compared" (nth 0 lines)))
+        (should (string-prefix-p "  open (A; not fully compared" (nth 1 lines))))
+      ;; Among marked entries; a finished one is not named so.
+      (emrs-dirdiff-toggle-same)
+      (dolist (path '("done" "open" "part"))
+        (puthash path t emrs-dirdiff--marks))
+      (let ((lines (question)))
+        (should (string-search ", 2 directories not fully compared" (nth 0 lines)))
+        (should-not (string-search "not fully" (nth 1 lines)))
+        (should (string-search "not fully compared" (nth 2 lines)))
+        (should (string-search "not fully compared" (nth 3 lines))))
+      (clrhash emrs-dirdiff--marks)
+      (emrs-dirdiff-test--goto "open")
+      (emrs-dirdiff-test--answering t ?a (emrs-dirdiff-delete))
+      (should-not (file-exists-p (concat a "/open")))
+      (should (eq (emrs-dirdiff-test--wait-done buffer) 'done)))))
 
 ;;;; Rescans, stopping and hidden buffers
 

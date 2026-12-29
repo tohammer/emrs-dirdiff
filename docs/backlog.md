@@ -96,8 +96,8 @@ while fixing.
   comparison, so only a full comparison after the unmount is affected.
   Option: remember the root when the session starts and say in the header
   that it is another directory now.
-- **After a stop, a directory that was not reached counts as "same"** in
-  its row; only the header says that the result is incomplete.
+- **After a stop, a directory in which nothing was received has no row;**
+  only the header says that the result is incomplete.
 - **A link retargeted within the same second to a target of equal length**
   is not noticed before an action. Option: send the targets in the item.
 - **Overwriting loses `user.*` extended attributes** of the target, and its

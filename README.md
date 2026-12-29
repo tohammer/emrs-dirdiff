@@ -150,10 +150,10 @@ it catches up when it is shown again.
 
 The tree view is the default. Each line has a status letter (`M` changed,
 `A` only in A, `B` only in B, `T` kind differs, `!` error, `·` still
-comparing), the name indented by depth, and on the right the sizes and
-the line counts of changed text files. A `*` after the letter marks the
-entry. Directories with differences are expanded to the first three
-levels.
+comparing, `?` incomplete), the name indented by depth, and on the right
+the sizes and the line counts of changed text files. A `*` after the
+letter marks the entry. Directories with differences are expanded to the
+first three levels.
 
 ```
 M    changed.txt            6 → 8         +2 −1
@@ -334,6 +334,16 @@ behind it (`C-g` keeps its usual meaning). The header then reads
 compared to the end, the header says "Incomplete", also when a later
 comparison of one entry finishes; `g` compares everything. A stopped or
 failed comparison of a single path keeps the results it was to replace.
+
+A directory that was not compared to the end does not look identical or
+finished: without a difference below it, its row has the letter `?` and
+says "incomplete"; else its counts end in "so far". The tree shows such a
+row also while identical entries are hidden. A name filter keeps it when
+its path matches, a status filter hides it. A directory in which nothing
+was found before the stop has no row; only the header tells of it. `D`
+deletes an unfinished directory, and the question says that it was not
+fully compared.
+
 Killing the buffer, or changing its major mode, stops its comparison
 too. `g` compares everything again; after an error such as a failed
 module load it also starts a new instance. `c`, `t`, `W` and `i` change

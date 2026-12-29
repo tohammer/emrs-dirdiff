@@ -229,12 +229,18 @@ rescan of another path has finished.
 The result model is a hash table from relative path to entry, filled from
 the stream batches. A directory's status is computed from its descendants:
 changed if any descendant differs, `comparing…` until its `done` item
-arrives. The buffer is redrawn at most every 0.2 s while items arrive, and
-point stays on the same path.
+arrives. A directory that no comparison finished (stopped or failed) is
+`incomplete` when nothing below it differs: its row says "incomplete",
+and unlike an identical entry it is shown while identical entries are
+hidden; a name filter keeps it when its path matches, a status filter
+hides it. With differences below it stays changed, and its counts end in
+"so far". A directory without anything received has no row; only the
+header tells of it. The buffer is redrawn at most every 0.2 s while items
+arrive, and point stays on the same path.
 
 Tree view (default, variant A): one line per entry, a status letter in the
 first column (`M` changed, `A` only in A, `B` only in B, `T` kind differs,
-`!` error, `·` comparing), the name indented by depth, and on the right the
+`!` error, `·` comparing, `?` incomplete), the name indented by depth, and on the right the
 sizes (`4.1k → 4.3k`) and line counts (`+12 −4`). Directories are folded
 with `TAB`; on open, directories with differences are expanded to the
 first three levels. Identical entries are hidden; `s` shows them, fetched
@@ -246,10 +252,10 @@ relative paths. A directory present on one side appears as one line. The
 view setting is kept per buffer; `emrs-dirdiff-default-view` sets the
 initial one.
 
-Faces: `emrs-dirdiff-changed`, `-only-a`, `-only-b`, `-error`, `-dim`
-and `-mark` (the `*` of a marked entry), inheriting from `diff-changed`,
-`diff-removed`, `diff-added`, `error`, `shadow` and, for the mark, `bold`
-and `warning`, so themes that style diff-mode style this too.
+Faces: `emrs-dirdiff-changed`, `-only-a`, `-only-b`, `-error`, `-dim`,
+`-incomplete` and `-mark` (the `*` of a marked entry), inheriting from
+`diff-changed`, `diff-removed`, `diff-added`, `error`, `shadow`,
+`warning` and, for the mark, `bold` and `warning`, so themes that style diff-mode style this too.
 
 ### Keys
 
@@ -300,6 +306,9 @@ An action works only on what the comparison showed (ADR 0002):
   only when it has been compared to the end. Entries still being
   compared, and marks on paths the model does not know, are refused with
   a message.
+- `D` deletes a directory that was not compared to the end, and the
+  question says so: "N directories not fully compared" in the first line,
+  "not fully compared" after the entry.
 - The filters do not limit an action. While one is active, the question
   says how many of the entries that the action takes along it hides ("12
   hidden by the filter"), and which operations they belong to. An entry is

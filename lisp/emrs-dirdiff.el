@@ -91,6 +91,9 @@ Each comparison buffer starts with this value."
 (defface emrs-dirdiff-error '((t :inherit error))
   "Face of entries that could not be compared.")
 
+(defface emrs-dirdiff-incomplete '((t :inherit warning))
+  "Face of directories that were not compared to the end.")
+
 (defface emrs-dirdiff-mark '((t :inherit (bold warning)))
   "Face of the mark `*' of a marked entry.")
 
@@ -531,18 +534,18 @@ have been fetched during the rescan and are forgotten."
 
 (defun emrs-dirdiff--status (path)
   "Return the displayed status of PATH.
-One of `changed', `only-a', `only-b', `kind', `error', `comparing' and
-`same'.  A directory without an item of its own is changed when anything
-below it differs, and comparing until its `done' item arrives."
+One of `changed', `only-a', `only-b', `kind', `error', `comparing',
+`incomplete' and `same'.  A directory without an item of its own is
+changed when anything below it differs.  Without its `done' item it is
+else comparing while a comparison runs, and incomplete after that."
   (let ((item (gethash path emrs-dirdiff--items)))
     (cond
      (item (intern (plist-get item :status)))
      ((> (emrs-dirdiff--differences path) 0) 'changed)
      ;; Every path without an item is a directory present on both sides.
-     ((and (eq emrs-dirdiff--state 'running)
-           (not (gethash path emrs-dirdiff--done)))
-      'comparing)
-     (t 'same))))
+     ((gethash path emrs-dirdiff--done) 'same)
+     ((eq emrs-dirdiff--state 'running) 'comparing)
+     (t 'incomplete))))
 
 (defun emrs-dirdiff--dir-error-p (item)
   "Non-nil when ITEM is an `error' item of a directory."
@@ -573,11 +576,15 @@ as a whole.  That one can have entries below it too, from a rescan."
            (string-prefix-p "some entries could not be read"
                             (or (plist-get item :message) "")))))
 
-(defun emrs-dirdiff--comparing-p (path)
-  "Non-nil when PATH is a directory whose comparison has not finished."
-  (and (eq emrs-dirdiff--state 'running)
-       (emrs-dirdiff--expandable-p path)
+(defun emrs-dirdiff--unfinished-p (path)
+  "Non-nil when PATH is a directory that was not compared to the end."
+  (and (emrs-dirdiff--expandable-p path)
        (not (gethash path emrs-dirdiff--done))))
+
+(defun emrs-dirdiff--comparing-p (path)
+  "Non-nil when PATH is a directory that is still being compared."
+  (and (eq emrs-dirdiff--state 'running)
+       (emrs-dirdiff--unfinished-p path)))
 
 (defun emrs-dirdiff--dir-p (path &optional item)
   "Non-nil when PATH (with its ITEM, if known) is a directory on side A or B."
@@ -637,7 +644,8 @@ Call it with `case-fold-search' bound as the name filter wants."
 
 (defun emrs-dirdiff--build-keep ()
   "Return the hash table of paths the tree shows under the filters, or nil.
-These are the entries that pass the filters and their ancestors."
+These are the entries that pass the filters and their ancestors.  An
+unfinished directory is such an entry."
   (when (emrs-dirdiff--filter-active-p)
     (let ((keep (make-hash-table :test 'equal)))
       (cl-flet ((mark (path)
@@ -648,6 +656,13 @@ These are the entries that pass the filters and their ancestors."
                    (when (emrs-dirdiff--match-p path (intern (plist-get item :status)))
                      (mark path)))
                  emrs-dirdiff--items)
+        (maphash (lambda (_dir children)
+                   (maphash (lambda (path _)
+                              (when (and (eq (emrs-dirdiff--status path) 'incomplete)
+                                         (emrs-dirdiff--match-p path 'incomplete))
+                                (mark path)))
+                            children))
+                 emrs-dirdiff--children)
         (when emrs-dirdiff--show-same
           (maphash (lambda (_dir cached)
                      (dolist (item (cdr cached))
@@ -717,13 +732,15 @@ A view without a renderer shows the tree.")
     ('only-a 'emrs-dirdiff-only-a)
     ('only-b 'emrs-dirdiff-only-b)
     ('error 'emrs-dirdiff-error)
+    ('incomplete 'emrs-dirdiff-incomplete)
     ((or 'comparing 'same) 'emrs-dirdiff-dim)))
 
 (defun emrs-dirdiff--letter (status)
   "Return the status letter of STATUS."
   (pcase status
     ('changed "M") ('only-a "A") ('only-b "B") ('kind "T")
-    ('error "!") ('comparing "·") (_ " ")))
+    ('error "!") ('comparing "·") ('incomplete "?")
+    (_ " ")))
 
 (defun emrs-dirdiff--human-size (n)
   "Format the byte count N in powers of 1000: 900, 4.1k, 12k, 1.4M."
@@ -764,15 +781,14 @@ A view without a renderer shows the tree.")
   (let* ((parts (emrs-dirdiff--count-labels
                  (emrs-dirdiff--counts-of path)
                  '("changed" "only A" "only B" "kind" "error")))
-         (comparing (and (eq emrs-dirdiff--state 'running)
-                         (not (gethash path emrs-dirdiff--done)))))
+         (same (gethash path emrs-dirdiff--done))
+         (running (eq emrs-dirdiff--state 'running)))
     (cond
      (parts (concat (mapconcat #'identity parts ", ")
-                    (if comparing ", comparing…" "")))
-     (comparing "comparing…")
-     ((gethash path emrs-dirdiff--done)
-      (format "%d same" (gethash path emrs-dirdiff--done)))
-     (t ""))))
+                    (cond (same "") (running ", comparing…") (t " so far"))))
+     (same (format "%d same" same))
+     (running "comparing…")
+     (t "incomplete"))))
 
 (defun emrs-dirdiff--details (path status item dir)
   "Return the right-hand text of the line of PATH (STATUS, ITEM, DIR).
@@ -1780,7 +1796,8 @@ That is an item, a directory or a cached identical file."
 ;; :seen too, what they delete as it was on disk when the question was
 ;; asked, and :unshown, what of it the comparison did not show (see
 ;; `emrs-dirdiff--seen' and the comment below it).  A `delete' of an
-;; identical entry has :identical t.  :hidden lists the paths of the
+;; identical entry has :identical t, one of a directory not compared to the
+;; end :unfinished t.  :hidden lists the paths of the
 ;; entries the operation takes along although the filter hides them.
 
 (defun emrs-dirdiff--targets ()
@@ -2749,6 +2766,7 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
           (dolist (side sides)
             (push (append (list :op 'delete :path path :target path :item item :side side
                                 :identical (emrs-dirdiff--identical-p entry)
+                                :unfinished (emrs-dirdiff--unfinished-p path)
                                 :hidden (if item
                                             (emrs-dirdiff--hidden-item path item)
                                           (emrs-dirdiff--hidden-below path side)))
@@ -2768,14 +2786,22 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
                             (mapcar (lambda (op) (plist-get op :path))
                                     (cl-remove-if-not (lambda (op) (plist-get op :identical))
                                                       ops)))))
+        (unfinished (length (delete-dups
+                             (mapcar (lambda (op) (plist-get op :path))
+                                     (cl-remove-if-not (lambda (op) (plist-get op :unfinished))
+                                                       ops)))))
         (changed (cl-count-if (lambda (op) (nth 2 (plist-get op :unshown))) ops)))
-    (format "Delete %s (%s)%s%s%s%s%s:\n%s%s\nProceed? "
+    (format "Delete %s (%s)%s%s%s%s%s%s:\n%s%s\nProceed? "
             (emrs-dirdiff--count-noun (length ops) "entry" "entries")
             (mapconcat #'identity
                        (delq nil (list (and (> in-a 0) (format "%d in A" in-a))
                                        (and (> in-b 0) (format "%d in B" in-b))))
                        ", ")
             (if (> identical 0) (format ", %d identical" identical) "")
+            (if (> unfinished 0)
+                (format ", %s not fully compared"
+                        (emrs-dirdiff--count-noun unfinished "directory" "directories"))
+              "")
             (if (> dirs 0)
                 (format ", %s with everything in it"
                         (emrs-dirdiff--count-noun dirs "directory" "directories"))
@@ -2788,9 +2814,10 @@ CHOICE (?a, ?b or ?c for both) picks the side of entries present on both."
             (emrs-dirdiff--hidden-total ops)
             (emrs-dirdiff--path-list
              (mapcar (lambda (op)
-                       (format "%s (%s%s%s%s)" (plist-get op :path)
+                       (format "%s (%s%s%s%s%s)" (plist-get op :path)
                                (upcase (symbol-name (plist-get op :side)))
                                (if (plist-get op :identical) "; identical" "")
+                               (if (plist-get op :unfinished) "; not fully compared" "")
                                (emrs-dirdiff--hidden-text op)
                                (emrs-dirdiff--unshown-text op)))
                      ops))

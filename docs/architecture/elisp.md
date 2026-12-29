@@ -78,8 +78,10 @@ Buffer-local hash tables keyed by relative path:
   comparisons.
 
 A directory's displayed status comes from these: its own item, else
-changed when anything below differs, else comparing while running and not
-`done`.
+changed when anything below differs, else same when `done`, else comparing
+while running and incomplete after that. `emrs-dirdiff--unfinished-p` (a
+directory on both sides without `done`) also marks the delete operations
+whose question says "not fully compared".
 
 A subtree rescan rebuilds `--children` and `--counts` from the remaining
 items, keeps the rescanned path among its parent's children only when it
