@@ -348,8 +348,13 @@ An action works only on what the comparison showed (ADR 0002):
   the source are not copied. When they cannot be kept (the file system,
   permissions, the old target unreadable, a module that fails, does not
   answer within 30 s or is too old to know the request), the copy still
-  goes through and the report of the action ends in "extended attributes
-  not kept, PATH (reason)". Nothing is said when the module finds none.
+  goes through and the report of the action says "extended attributes
+  not kept, PATH (reason)", or for several files with one reason
+  "extended attributes not kept for N files: a, b, c, … (reason)". A
+  long reason is cut; a module too old for the request is named as such.
+  After a timeout or that answer the module is not asked again during the
+  action; the remaining files are reported with the same reason. Nothing
+  is said when the module finds none.
 - Before each operation, the entry on disk is checked against the
   comparison: same kind on each side involved, and for files, links and
   kind differences the same size and modification time, for a link also

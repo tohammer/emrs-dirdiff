@@ -84,13 +84,15 @@ directory on both sides without `done`) also marks the delete operations
 whose question says "not fully compared".
 
 A subtree rescan rebuilds `--children` and `--counts` from the remaining
-items, keeps the rescanned path among its parent's children only when it
-is a directory present on both sides, and adjusts the ancestors' `done`
-counts by the difference of the subtree's new and old `:same`; a single
-file counts 1 while it is identical, which the disk tells after a rescan
-that brought no item
-(`--rescan`). The results it replaces wait in `--replaced`;
-`emrs-dirdiff--model-restore` puts them back when it is stopped or fails.
+items, `done` directories and unfinished directories
+(`--unfinished-dirs`: one with every difference below it resolved is
+known from `--children` alone), keeps the rescanned path among its
+parent's children only when it is a directory present on both sides, and
+adjusts the ancestors' `done` counts by the difference of the subtree's
+new and old `:same`; a single file counts 1 while it is identical, which
+the disk tells after a rescan that brought no item (`--rescan`). The
+results it replaces wait in `--replaced`; `emrs-dirdiff--model-restore`
+puts them back when it is stopped or fails.
 After `emrs-cancel`, `--on-end` also sends `(:cancel)`: the module then has
 its identical entries back before it answers the next `:same`.
 When it ends `done`, `emrs-dirdiff--rescan-ended` removes a path
@@ -215,8 +217,10 @@ has the module give the copy the `user.*` attributes of the target
 (request `:keep-attributes`, names encoded as on disk). It waits for the
 answer, so `C-g` ends it like the copy. A failure does not stop the
 action: the reason goes into the operation's `:unkept`, which the report
-lists, and the mode of the copy is put back should the module still have
-it writable.
+lists by reason (`emrs-dirdiff--unkept-text`), and the mode of the copy
+is put back should the module still have it writable. After a timeout or
+an unknown request the module is not asked again during the action
+(`emrs-dirdiff--gave-up`).
 `emrs-dirdiff--copy-directory` copies entry by entry: `copy-directory` stops
 at a special file and takes the modes of new files from the umask.
 `emrs-dirdiff--perform` binds `inhibit-quit`; only the copying and deletions

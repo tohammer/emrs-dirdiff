@@ -419,15 +419,28 @@ colon in the first name would make it a quoted or a remote file name."
     (dolist (entry gone) (remhash (car entry) table))
     gone))
 
-(defun emrs-dirdiff--rebuild-index ()
-  "Fill the children and counts from the items and finished directories."
+(defun emrs-dirdiff--unfinished-dirs ()
+  "Return the listed directories that were not compared to the end.
+With all differences below one resolved, only `emrs-dirdiff--children'
+still knows it."
+  (cl-remove-if-not #'emrs-dirdiff--unfinished-p
+                    (hash-table-keys emrs-dirdiff--children)))
+
+(defun emrs-dirdiff--rebuild-index (unfinished)
+  "Fill the children and counts from the items and finished directories.
+The directories UNFINISHED are listed as well, also with nothing below."
   (setq emrs-dirdiff--children (make-hash-table :test 'equal)
         emrs-dirdiff--counts (make-hash-table :test 'equal))
   (maphash (lambda (path item)
              (emrs-dirdiff--count item 1)
              (emrs-dirdiff--index path))
            emrs-dirdiff--items)
-  (maphash (lambda (path _same) (emrs-dirdiff--index path)) emrs-dirdiff--done))
+  (maphash (lambda (path _same) (emrs-dirdiff--index path)) emrs-dirdiff--done)
+  (dolist (path unfinished)
+    (emrs-dirdiff--index path)
+    ;; Its entry in the table is what makes it a directory.
+    (unless (gethash path emrs-dirdiff--children)
+      (puthash path (make-hash-table :test 'equal) emrs-dirdiff--children))))
 
 (defun emrs-dirdiff--model-drop (dir)
   "Take out the results at and below DIR before it is compared again.
@@ -439,6 +452,8 @@ They are kept in `emrs-dirdiff--replaced' until the rescan has ended."
                           0
                         1)))
         (both-sides (emrs-dirdiff--expandable-p dir))
+        (unfinished (emrs-dirdiff--unfinished-dirs))
+        (below (lambda (path) (emrs-dirdiff--at-or-below-p path dir)))
         (above nil)
         (path dir))
     ;; The `done' item of DIR changes the counts of its ancestors.
@@ -452,9 +467,10 @@ They are kept in `emrs-dirdiff--replaced' until the rescan has ended."
                 (nconc above (emrs-dirdiff--take-out emrs-dirdiff--done dir))
                 ;; A pending request is asked again.
                 (cl-remove 'pending (emrs-dirdiff--take-out emrs-dirdiff--same dir)
-                           :key #'cadr))
+                           :key #'cadr)
+                (cl-remove-if-not below unfinished))
           emrs-dirdiff--rescan (cons dir old-same))
-    (emrs-dirdiff--rebuild-index)
+    (emrs-dirdiff--rebuild-index (cl-remove-if below unfinished))
     ;; A directory present on both sides stays listed (comparing…) while
     ;; it is compared again; any other path comes back with its item, if
     ;; it still differs.
@@ -464,14 +480,17 @@ They are kept in `emrs-dirdiff--replaced' until the rescan has ended."
 (defun emrs-dirdiff--model-restore ()
   "Put back the results that an unfinished rescan was to replace."
   (pcase emrs-dirdiff--replaced
-    (`(,path . ,saved)
-     (cl-mapc (lambda (table entries)
-                (emrs-dirdiff--take-out table path)
-                (pcase-dolist (`(,key . ,value) entries)
-                  (puthash key value table)))
-              (list emrs-dirdiff--items emrs-dirdiff--done emrs-dirdiff--same)
-              saved)
-     (emrs-dirdiff--rebuild-index)))
+    (`(,path ,items ,done ,same ,unfinished)
+     ;; Those outside PATH stay; those below it are as before the rescan.
+     (let ((outside (cl-remove-if (lambda (p) (emrs-dirdiff--at-or-below-p p path))
+                                  (emrs-dirdiff--unfinished-dirs))))
+       (cl-mapc (lambda (table entries)
+                  (emrs-dirdiff--take-out table path)
+                  (pcase-dolist (`(,key . ,value) entries)
+                    (puthash key value table)))
+                (list emrs-dirdiff--items emrs-dirdiff--done emrs-dirdiff--same)
+                (list items done same))
+       (emrs-dirdiff--rebuild-index (append outside unfinished)))))
   (setq emrs-dirdiff--replaced nil
         emrs-dirdiff--rescan nil))
 
@@ -660,13 +679,19 @@ unfinished directory is such an entry."
                    (when (emrs-dirdiff--match-p path (intern (plist-get item :status)))
                      (mark path)))
                  emrs-dirdiff--items)
-        (maphash (lambda (_dir children)
-                   (maphash (lambda (path _)
-                              (when (and (eq (emrs-dirdiff--status path) 'incomplete)
-                                         (emrs-dirdiff--match-p path 'incomplete))
-                                (mark path)))
-                            children))
-                 emrs-dirdiff--children)
+        ;; Nothing is incomplete while a comparison runs, and a status
+        ;; filter hides what is.  This visits every entry: the cheap tests
+        ;; come first.
+        (unless (or (eq emrs-dirdiff--state 'running) emrs-dirdiff--status-filter)
+          (maphash (lambda (_dir children)
+                     (maphash (lambda (path _)
+                                (when (and (not (gethash path emrs-dirdiff--items))
+                                           (not (gethash path emrs-dirdiff--done))
+                                           (eq (emrs-dirdiff--status path) 'incomplete)
+                                           (emrs-dirdiff--match-p path 'incomplete))
+                                  (mark path)))
+                              children))
+                   emrs-dirdiff--children))
         (when emrs-dirdiff--show-same
           (maphash (lambda (_dir cached)
                      (dolist (item (cdr cached))
@@ -2443,29 +2468,70 @@ nil: nothing is left out."
                         (or file-name-coding-system default-file-name-coding-system 'utf-8)
                         t))
 
+(defvar emrs-dirdiff--gave-up nil
+  "While an action runs, a list of one element, else nil.
+The element is why the module is not asked for attributes any more, or
+nil.")
+
+(defun emrs-dirdiff--attributes-failure (err)
+  "Return why the request that signalled ERR failed, in a few words.
+After a timeout, or from a module too old for the request, do not ask
+again during this action."
+  (let* ((module (eq (car err) 'emrs-error))
+         (message (if module (nth 2 err) (error-message-string err)))
+         ;; How emrs says that the request itself is unknown.
+         (old (and module
+                   (eq (nth 1 err) 'decode)
+                   (string-match-p "\\`at (:[^ )]+): unknown variant" message)))
+         (why (if old
+                  "the module is older than this package; rebuild it"
+                (truncate-string-to-width message 100 nil nil "…"))))
+    (when (and emrs-dirdiff--gave-up
+               (or old (and module (eq (nth 1 err) 'timeout))))
+      (setcar emrs-dirdiff--gave-up why))
+    why))
+
 (defun emrs-dirdiff--keep-attributes (old new)
   "Give the copy NEW the `user.' extended attributes of the file OLD.
 Only on GNU/Linux.  Return why they were not kept, or nil."
   (when (eq system-type 'gnu/linux)
-    (let ((modes (file-modes new 'nofollow)))
-      (condition-case err
-          (progn
-            (emrs-dirdiff--ensure-instance)
-            (if (not emrs-dirdiff--instance)
-                emrs-dirdiff--instance-error
-              (emrs-call-sync emrs-dirdiff--instance
-                              (list :keep-attributes
-                                    :from (emrs-dirdiff--file-bytes old)
-                                    :to (emrs-dirdiff--file-bytes new))
-                              30)
-              nil))
-        (error
-         ;; The module may still have a read-only copy writable.
-         (unless (equal (file-modes new 'nofollow) modes)
-           (set-file-modes new modes 'nofollow))
-         (if (eq (car err) 'emrs-error)
-             (nth 2 err)
-           (error-message-string err)))))))
+    (or
+     (car emrs-dirdiff--gave-up)
+     (let ((modes (file-modes new 'nofollow)))
+       (condition-case err
+           (progn
+             (emrs-dirdiff--ensure-instance)
+             (if (not emrs-dirdiff--instance)
+                 emrs-dirdiff--instance-error
+               (emrs-call-sync emrs-dirdiff--instance
+                               (list :keep-attributes
+                                     :from (emrs-dirdiff--file-bytes old)
+                                     :to (emrs-dirdiff--file-bytes new))
+                               30)
+               nil))
+         (error
+          ;; The module may still have a read-only copy writable.
+          (unless (equal (file-modes new 'nofollow) modes)
+            (set-file-modes new modes 'nofollow))
+          (emrs-dirdiff--attributes-failure err)))))))
+
+(defun emrs-dirdiff--unkept-text (unkept)
+  "Return the report of UNKEPT, a list of (PATH . REASON), by reason.
+The reasons come in the order they first appeared; of the files that
+share one, the first three are named."
+  (mapconcat
+   (lambda (why)
+     (let ((paths (cl-loop for (path . r) in unkept
+                           when (equal r why) collect path)))
+       (if (cdr paths)
+           (format "; extended attributes not kept for %d files: %s%s (%s)"
+                   (length paths)
+                   (string-join (seq-take paths 3) ", ")
+                   (if (nthcdr 3 paths) ", …" "")
+                   why)
+         (format "; extended attributes not kept, %s (%s)" (car paths) why))))
+   (seq-uniq (mapcar #'cdr unkept))
+   ""))
 
 (defun emrs-dirdiff--put-in-place (new dst)
   "Replace DST, of another kind, by the finished copy NEW beside it.
@@ -2585,7 +2651,8 @@ target is cleared when all its operations were done."
         (left-out nil)
         (unkept nil)
         (failure nil)
-        (finished nil))
+        (finished nil)
+        (emrs-dirdiff--gave-up (list nil)))
     (dolist (op ops)
       (let ((cell (or (gethash (plist-get op :target) counts)
                       (puthash (plist-get op :target) (cons 0 0) counts))))
@@ -2622,10 +2689,7 @@ target is cleared when all its operations were done."
                   (format "; left out, %s"
                           (emrs-dirdiff--left-out-text (nreverse left-out)))
                 "")
-              (if unkept
-                  (format "; extended attributes not kept, %s"
-                          (emrs-dirdiff--left-out-text (nreverse unkept)))
-                "")
+              (emrs-dirdiff--unkept-text (nreverse unkept))
               (if skipped
                   (format "; skipped, %s; press g to compare again"
                           (emrs-dirdiff--left-out-text skipped))
