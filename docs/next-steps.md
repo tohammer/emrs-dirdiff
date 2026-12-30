@@ -13,11 +13,11 @@ the architecture docs or an ADR.
 - Version: one string in `Cargo.toml`, `emrs-dirdiff-module-version` and the
   `;; Version:` header; `X.Y.Z-snapshot` between releases (emrs ADR 0008,
   release steps in the README, section Development).
-- The emrs pin in `Cargo.toml` is a commit hash (now that of emrs v0.3.1):
+- The emrs pin in `Cargo.toml` is a commit hash (now that of emrs v0.4.0):
   bump it deliberately and run the full suite (the bump policy the comment
-  in `Cargo.toml` points to). Bump the `@v0.3.1` of emrs's release
-  workflow and its `cargo-emacs: v0.3.1` in `.github/workflows/release.yml`
-  and `(emrs "0.3.1")` in `Package-Requires` together with it.
+  in `Cargo.toml` points to). Bump the `@v0.4.0` of emrs's release
+  workflow and its `cargo-emacs: v0.4.0` in `.github/workflows/release.yml`
+  and `(emrs "0.4.0")` in `Package-Requires` together with it.
 - emrs encodes Rust enums as one-element lists and gives modules no way to
   end a stream `cancelled`, so kinds and statuses are strings and streams
   stopped by the module end `failed` with "cancelled" (spec, "The

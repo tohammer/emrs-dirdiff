@@ -2,8 +2,8 @@
 
 ;; Copyright (C) 2026  The emrs-dirdiff authors
 
-;; Version: 0.4.0-snapshot
-;; Package-Requires: ((emacs "30.1") (emrs "0.3.1"))
+;; Version: 0.4.0
+;; Package-Requires: ((emacs "30.1") (emrs "0.4.0"))
 ;; Keywords: files, tools
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -102,7 +102,7 @@ Each comparison buffer starts with this value."
 
 ;;;; Module
 
-(defconst emrs-dirdiff-module-version "0.4.0-snapshot"
+(defconst emrs-dirdiff-module-version "0.4.0"
   "The version of the emrs-dirdiff module this Lisp code needs.
 It equals `version' in Cargo.toml and the Version header of this file.")
 
