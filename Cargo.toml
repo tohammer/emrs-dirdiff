@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # Pinned to a commit; bump deliberately (docs/next-steps.md).
-emrs = { git = "https://github.com/tohammer/emrs.git", rev = "d99e41de47a35b0bfae63bcb23c210e5a8424bba" }
+emrs = { git = "https://github.com/tohammer/emrs.git", rev = "84f0cc8e5679121a49847ee512c546db06cc9306" }
 serde = { version = "1", features = ["derive"] }
 ignore = "0.4"
 similar = "2"
